@@ -24,27 +24,60 @@ ok-ap 本地战斗逻辑备份。用于在 ok-ap 官方自动更新（`AUTO_UPDA
 | `src/combat/frame_recorder.py` | 新增 | 本地新增文件，官方无 |
 | `src/image/combat_hud.py` | 270 | BossState、盾徽提示、assist_ready、_debug_shield |
 | `src/image/attack_flash.py` | 新增 | 本地新增文件，官方无 |
-| `patches/ok_ap_autopatch.py` | 214 | 自动补丁器，位于 `python/Lib/site-packages/` |
-| `patches/sitecustomize.py` | 29 | 解释器启动钩子，调用补丁器 |
+| `patches/ok_ap_autopatch.py` | 整文件还原 + 字符串补丁，位于 `python/Lib/site-packages/` |
+| `patches/sitecustomize.py` | 解释器启动钩子，调用补丁器 |
+| `deploy.py` | 一键部署：把 `src/` 与 `patches/` 装到 ok-ap 目录 |
 
 官方原版 4 个角色（涂山小玉 / 末音 / 米蒂 / 米砂）未改动，不在本仓库内。
 
 ## 还原方法
 
-1. 关闭 ok-ap。
-2. 把 `src/char/`、`src/combat/`、`src/image/` 下对应文件复制回
-   `C:/Game-OneDragon/ok-ap/data/apps/ok-ap/working/src/` 对应目录。
-3. 若文件被官方更新删掉（`activity.py` / `frame_recorder.py` / `attack_flash.py`），同样复制回去。
-4. 重新启动 ok-ap。
+### 常规：自动还原（已配置）
+
+装好一次后，**每次 ok-ap 启动**都会自动把本地版写回 `working/src`，无需手动操作。
+
+机制：
+- payload 放在 `python/Lib/site-packages/ok_ap_restore_payload/src/...`，**不在 `working/` 下**，官方更新覆盖不到。
+- `sitecustomize.py` 在解释器启动时调用 `ok_ap_autopatch.install(working)`：
+  1. 读 `app.json` 的 `current_version`，命中 `_RESTORE_BASELINE`（当前 `v0.7.0`）才还原；
+  2. 逐个比对 11 个文件，内容不同才写盘（幂等，不会每次改 mtime 触发重编译）；
+  3. 覆盖前把官方原版快照到 `working/logs/okap-restore-upstream/<时间戳>/`；
+  4. 再跑 v1 的 5 条字符串补丁（锚点找不到就跳过）。
+- 日志在 `working/logs/ok-ap-autopatch.log`，关键字 `[RESTORE]` / `[SKIP-RESTORE]`。
+
+官方发了新版本（如 v0.8.0）后会自动**停止还原**并记录
+`[SKIP-RESTORE] app version='v0.8.0' not in baseline`。确认本地逻辑在新版跑得通后，
+把版本号加进 `ok_ap_autopatch.py` 的 `_RESTORE_BASELINE` 即可。
+临时强制还原可用环境变量 `OKAP_FORCE_RESTORE=1`。
+
+### 全量重装后：重新部署
+
+ok-ap 被重装、或 `site-packages` 被清空时，payload 也没了，需要重新安装一次：
+
+```bash
+python deploy.py
+# 或指定应用目录
+python deploy.py "D:/other/path/ok-ap/data/apps/ok-ap"
+```
+
+`deploy.py` 会写 payload（11 个文件）+ `ok_ap_autopatch.py` + `sitecustomize.py`，
+被覆盖的旧文件留 `.bak-<时间戳>`。
+
+### 手动还原（兜底）
+
+关闭 ok-ap，把 `src/char/`、`src/combat/`、`src/image/` 下对应文件复制回
+`working/src/` 对应目录（含官方更新会删掉的 `activity.py` / `frame_recorder.py` /
+`attack_flash.py`），再启动。
 
 验证：
 
 ```bash
 cd "C:/Game-OneDragon/ok-ap/data/apps/ok-ap/working"
-"C:/Game-OneDragon/ok-ap/data/apps/ok-ap/python/python.exe" -m py_compile \
+"../python/python.exe" -m py_compile \
   src/char/base_char.py src/char/shalle.py src/char/abby.py src/char/anais.py \
   src/combat/combat.py src/combat/combat_state.py src/combat/default_scheduler.py \
-  src/image/combat_hud.py
+  src/combat/activity.py src/combat/frame_recorder.py \
+  src/image/combat_hud.py src/image/attack_flash.py
 ```
 
 ## 重要耦合
@@ -55,12 +88,29 @@ cd "C:/Game-OneDragon/ok-ap/data/apps/ok-ap/working"
 ## 注入器现状
 
 `patches/sitecustomize.py` 在每次 Python 解释器启动时调用 `ok_ap_autopatch.install(working)`。
-补丁器当前只维护 5 条补丁：
 
-| 补丁 | 官方 v0.7.0 状态 | 是否仍需 |
+补丁器 v2 分两层：
+
+**A. 整文件还原**（新增，真正解决覆盖问题）
+
+11 个文件从 `ok_ap_restore_payload` 写回 `working/src`，带版本闸门、幂等比对、
+上游快照。见上文「还原方法」。
+
+**B. 字符串补丁**（v1 遗留，逐条独立判断）
+
+| 补丁 | 官方 v0.7.0 状态 | 实测结果 |
 |---|---|---|
-| `any()` TypeError | 已改为 `if self.handle_login() or ...` | 不需要 |
-| `start_journey` ×3 | 官方仍无「开始旅程」处理 | 需要 |
-| power OCR 框 + 遍历 | 官方已上移框位，但不遍历 | 框不需要，遍历可选 |
+| `any()` TypeError | 已改为 `if self.handle_login() or ...` | `anchor count=0` 跳过 |
+| `start_journey` ×3 | 官方仍无「开始旅程」处理 | 正常应用 |
+| power OCR 框 + 遍历 | 官方已上移框位，但不遍历 | `anchor count=0` 跳过 |
 
-注意：补丁器**不包含**任何角色逻辑，无法阻止本次覆盖。
+所以现在每次启动日志里通常是 `restored 0 file(s), applied 0 patch(es)`，
+只有在更新覆盖后才出现 `restored 11 file(s)`。
+
+## 已知风险
+
+- 版本闸门是硬编码白名单：官方升级后不会自动跟进，**需要人工确认兼容性后再加版本号**。
+  这是刻意的——盲目还原到接口不兼容的新版上，结果比不还原更糟（ImportError、静默错招）。
+- 若官方重构了 `src/combat` 的公开接口（`Combat` / `META` / 调度器钩子），
+  即使版本号加进白名单也可能出错，必须先在游戏里实测一场。
+- payload 与仓库 `src/` 需保持一致，改动后跑 `deploy.py` 同步到 site-packages。

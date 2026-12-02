@@ -1,19 +1,51 @@
-"""ok-ap 本地修复自动补丁器。
+"""ok-ap 本地修复自动补丁器（v2）。
 
-由 sitecustomize 在每次 Python 解释器启动时调用。
-目标：应用更新覆盖 working/ 目录后，自动重新打上三处本地修复。
+由 sitecustomize 在每次 Python 解释器启动时调用，做两件事：
 
-策略（每处独立判断，互不依赖）：
-  1. 若检测到「已打补丁」标记 -> 跳过（幂等）
-  2. 若检测到官方原始代码锚点 -> 替换为修复版
-  3. 否则（官方已修复或代码结构变化）-> 跳过，写日志
+  A. 整文件还原（restore）
+     ok-ap 的自动更新会整目录覆盖 working/src，把本地战斗增强（角色连招、
+     破盾/格挡/闪避调度、HUD 增强）全部换回官方版。这里从 site-packages 内
+     自带的 payload 目录把本地版本写回去。payload 不在 working 下，更新不会碰。
 
-任何异常都被捕获，绝不影响 ok-ap 启动。
+  B. 字符串补丁（patches，v1 遗留）
+     早期为绕开官方 bug 写的 old->new 文本替换。官方 v0.7.0 已修复大部分，
+     锚点找不到时自动跳过，保留只是为了兼容尚未升级的版本。
+
+安全约束（任何一条不满足就跳过，绝不写坏 working）：
+  - 只在 app.json 的 current_version 命中 _RESTORE_BASELINE 时还原；
+    版本不符说明接口可能变了，硬塞旧代码会 ImportError / 逻辑错乱。
+  - 每个文件内容与 payload 完全一致时不写盘（幂等，避免每次启动都改 mtime
+    导致 Python 反复重编译）。
+  - 覆盖前把「被替换掉的原始内容」快照到 logs/okap-restore-upstream/<时间戳>/，
+    方便回溯官方改了什么。
+  - 所有异常都被捕获并写日志，绝不影响 ok-ap 启动。
 """
 import os
+import json
+import shutil
 import datetime
 
 _LOG_NAME = "ok-ap-autopatch.log"
+
+# 生效基线：只有这些 app 版本才执行整文件还原。
+# 官方发新版本后，先确认本地 payload 仍能 import / 跑通，再把新版本号加进来。
+_RESTORE_BASELINE = {"v0.7.0"}
+
+# 需要还原的文件（相对 working/）。活动/录制/闪白三个本地新增模块被
+# combat.py 与 default_scheduler.py 硬引用，缺一个就 ImportError，必须一起还原。
+_RESTORE_FILES = [
+    os.path.join("src", "char", "base_char.py"),
+    os.path.join("src", "char", "shalle.py"),
+    os.path.join("src", "char", "abby.py"),
+    os.path.join("src", "char", "anais.py"),
+    os.path.join("src", "combat", "combat.py"),
+    os.path.join("src", "combat", "combat_state.py"),
+    os.path.join("src", "combat", "default_scheduler.py"),
+    os.path.join("src", "combat", "activity.py"),
+    os.path.join("src", "combat", "frame_recorder.py"),
+    os.path.join("src", "image", "combat_hud.py"),
+    os.path.join("src", "image", "attack_flash.py"),
+]
 
 
 def _log(working, msg):
@@ -40,9 +72,124 @@ def _backup_once(path):
             pass
 
 
-# ---- 补丁定义 ---------------------------------------------------------------
+def _norm(text):
+    """统一换行与 BOM，避免 CRLF/LF 差异被误判成「内容不同」而反复写盘。"""
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _read_text(path):
+    with open(path, "r", encoding="utf-8", errors="strict") as f:
+        return f.read()
+
+
+def _payload_root():
+    """payload 与本文件同级：site-packages/ok_ap_restore_payload。
+
+    更新只覆盖 working/，所以这份副本能长期存活。
+    """
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "ok_ap_restore_payload")
+
+
+def _app_version(working):
+    """从 working 的上一级目录读 app.json 的 current_version。"""
+    app_json = os.path.join(os.path.dirname(os.path.abspath(working)), "app.json")
+    try:
+        with open(app_json, "r", encoding="utf-8") as f:
+            return (json.load(f) or {}).get("current_version")
+    except Exception:
+        return None
+
+
+def _snapshot_dir(working):
+    ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    return os.path.join(working, "logs", "okap-restore-upstream", ts)
+
+
+def _save_upstream(working, rel, text, snapshot):
+    """把将被覆盖的官方内容存一份到快照目录（保留目录结构）。"""
+    try:
+        dst = os.path.join(snapshot, rel) if snapshot else None
+        if not dst:
+            return
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        with open(dst, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+    except Exception as e:
+        _log(working, f"[WARN] snapshot {rel}: {type(e).__name__}: {e}")
+
+
+def restore(working):
+    """把 _RESTORE_FILES 从 payload 写回 working。返回实际写盘的文件数。"""
+    payload = _payload_root()
+    if not os.path.isdir(payload):
+        _log(working, f"[SKIP-RESTORE] payload missing: {payload}")
+        return 0
+
+    version = _app_version(working)
+    forced = os.environ.get("OKAP_FORCE_RESTORE") == "1"
+    if version not in _RESTORE_BASELINE and not forced:
+        _log(
+            working,
+            f"[SKIP-RESTORE] app version={version!r} not in baseline "
+            f"{sorted(_RESTORE_BASELINE)}; 确认兼容后把版本号加入 _RESTORE_BASELINE "
+            f"或设 OKAP_FORCE_RESTORE=1",
+        )
+        return 0
+
+    snapshot = None  # 懒创建：只在真的需要覆盖时才落快照
+    changed = 0
+    same = 0
+    missing = 0
+
+    for rel in _RESTORE_FILES:
+        src = os.path.join(payload, rel)
+        dst = os.path.join(working, rel)
+        try:
+            if not os.path.isfile(src):
+                missing += 1
+                _log(working, f"[ERROR-RESTORE] payload lacks {rel}")
+                continue
+
+            want = _norm(_read_text(src))
+            have = None
+            if os.path.isfile(dst):
+                try:
+                    have = _norm(_read_text(dst))
+                except UnicodeDecodeError:
+                    have = None  # 编码异常视为需要还原
+
+            if have == want:
+                same += 1
+                continue
+
+            if snapshot is None:
+                snapshot = _snapshot_dir(working)
+            if have is not None:
+                _save_upstream(working, rel, have, snapshot)
+
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst, "w", encoding="utf-8", newline="\n") as f:
+                f.write(want)
+            changed += 1
+            state = "create" if have is None else "overwrite"
+            _log(working, f"[RESTORE] {rel} ({state}, {len(want.splitlines())} lines)")
+        except Exception as e:
+            _log(working, f"[ERROR-RESTORE] {rel}: {type(e).__name__}: {e}")
+
+    if changed:
+        _log(
+            working,
+            f"=== restore done: {changed} file(s) rewritten, {same} already local, "
+            f"{missing} missing in payload (app {version}) ===",
+        )
+    return changed
+
+
+# ---- 字符串补丁（v1 遗留） ---------------------------------------------------
 # 每项: (名称, 相对路径, 已打补丁标记, 官方原始锚点, 修复后文本)
-# 「修复后文本」必须包含锚点被替换后的完整内容（含上下文）。
+# 官方 v0.7.0 已修复其中大部分，锚点 count=0 时自动跳过。
 
 _P_ANY_OLD = '''        except PageNotFoundError:
             if any(
@@ -175,7 +322,7 @@ _PATCHES = [
 
 
 def apply(working):
-    """在 working 目录应用所有补丁（幂等）。返回变更数量。"""
+    """在 working 目录应用所有字符串补丁（幂等）。返回变更数量。"""
     changed = 0
     for name, rel, marker, old, new in _PATCHES:
         path = os.path.join(working, rel)
@@ -208,7 +355,20 @@ def apply(working):
 
 
 def install(working):
-    """兼容旧调用的入口。每次启动都写一条检查日志，便于确认钩子已加载。"""
-    n = apply(working)
-    _log(working, f"=== startup check: applied {n} new patch(es), all patches verified ===")
-    return n
+    """入口：先整文件还原，再打字符串补丁。每次启动写一条汇总日志。"""
+    try:
+        restored = restore(working)
+    except Exception as e:
+        restored = 0
+        _log(working, f"[ERROR-RESTORE] {type(e).__name__}: {e}")
+    try:
+        patched = apply(working)
+    except Exception as e:
+        patched = 0
+        _log(working, f"[ERROR] apply: {type(e).__name__}: {e}")
+    _log(
+        working,
+        f"=== startup check: restored {restored} file(s), applied {patched} patch(es), "
+        f"version={_app_version(working)} ===",
+    )
+    return restored + patched
