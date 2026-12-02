@@ -153,15 +153,27 @@ class BaseChar:
         """用完本轮可用的技能后交回调度器。"""
         self.cast_rotation()
 
-    def action_frames(self, time_out: float):
-        """只在本角色的 HUD 可见时交付新帧。手动换人或脱战即可中断动作。"""
+    def action_frames(self, time_out: float, *, require_hud: bool = True):
+        """交付出可输入的帧。手动换人或脱战即可中断动作。
+
+        ``require_hud=True`` 只把「HUD 确认当前角色」的帧交给调用方——读技能图标
+        必须如此，否则无法判断按键有没有生效。
+
+        ``require_hud=False`` 允许在 HUD 不可见（首领演出、星决技、破盾硬直把队伍栏
+        整个遮掉）时继续交付。平 A/蓄力这类动作不看图标，之前它们在这类窗口里会
+        一直等不到帧，表现为角色站在原地看着，什么都不做。观测到换成别的角色时
+        仍然立即停止，避免对着已经下场的角色发输入。
+        """
         for frame in self.task.loop(time_out=time_out, raise_if_time_out=False):
             self.check_combat()
             observed = self.combat.update_state(frame)
             if not self.is_current_char or not self.state.active:
                 return
             # 破盾提示与当前角色识别无关，即便 HUD 暂时抖动也要抢占按 F。
-            if not self.combat.handle_frame_action() and observed is self:
+            if self.combat.handle_frame_action():
+                self.sleep(0.06)
+                continue
+            if observed is self or (observed is None and not require_hud):
                 yield frame
             self.sleep(0.06)
 
@@ -170,7 +182,7 @@ class BaseChar:
         if duration < 0 or not isfinite(duration):
             raise ValueError("duration must be finite and nonnegative")
         until = self.task.active_time() + duration
-        for _ in self.action_frames(duration + 1.0):
+        for _ in self.action_frames(duration + 1.0, require_hud=False):
             if self.task.active_time() >= until:
                 return True
         return False
@@ -256,7 +268,7 @@ class BaseChar:
                 break
         return result
 
-    def cast_skill(self, key: str, *, require_confirm: bool = False) -> bool:
+    def cast_skill(self, key: str, *, require_confirm: bool = False, settle: float = 0.0) -> bool:
         """在前一段演出结束后施放，返回是否真的放出去了。
 
         默认模式发出一次键就返回 True：图标的熄灭交给后续动作自然观察，R/Q 这类
@@ -266,6 +278,9 @@ class BaseChar:
         吃掉时按 ``SKILL_RETRY_INTERVAL`` 重按，``SKILL_CONFIRM_WINDOW`` 内仍没
         确认就返回 False。夏儿的 E 决定后面接不接蓄力，必须用这个模式——原来按完
         下一帧就报成功，E 被吃掉时照样进蓄力分支，实机出现过好几次空蓄力 3.6s。
+
+        ``settle`` 是「确认放出后再等多久」：图标熄灭只代表技能进冷却，演出还没走完，
+        这段时间里发下一个键会被吃掉（艾妮丝的 E→R 就是这个问题）。
         """
         if not self.skill_off_cooldown(key):
             return False
@@ -276,6 +291,8 @@ class BaseChar:
                 if self.task.send_key(key) is False:
                     return False
                 self.mark_skill_used(key)
+                if settle:
+                    self.wait_action(settle)
                 return True
             return False
         # 确认模式：只有在画面里看到图标熄灭（= 技能进冷却）才算放出。
@@ -283,6 +300,8 @@ class BaseChar:
         last_press = 0.0
         for frame in self.action_frames(self.SKILL_CONFIRM_WINDOW):
             if not self.skill_ready(key, frame=frame):
+                if pressed and settle:
+                    self.wait_action(settle)
                 return pressed
             now = self.task.active_time()
             if not pressed or now - last_press >= self.SKILL_RETRY_INTERVAL:
@@ -316,7 +335,7 @@ class BaseChar:
             self.combat.try_dodge()
 
         next_attack = self.task.active_time()
-        for _ in self.action_frames(count * (interval + down_time) + 2.0):
+        for _ in self.action_frames(count * (interval + down_time) + 2.0, require_hud=False):
             if self.task.active_time() < next_attack:
                 continue
             # 每一拍都看一眼闪避：只在起手看一次的话，1.5~2s 的连点期间来红闪只能硬吃。

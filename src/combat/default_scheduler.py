@@ -22,8 +22,11 @@ class DefaultScheduler(BaseScheduler):
 
     # F 后的独占窗口：等破盾演出结束，期间不交帧给普攻/技能/切人。
     BREAK_LOCK = 0.35
-    # 破盾后衔接的短普攻按下时长。
-    BREAK_FOLLOW_UP_DOWN = 0.05
+    # 破盾成功后衔接的平 A 段数。失衡期全员 ×150% 增伤，只补一下等于白扔窗口；
+    # 4 次按实测节奏约 1.1s（含取帧开销），既吃满增伤又留时间给角色自己的连招。
+    BREAK_FOLLOW_UP_TAPS = 4
+    # 失衡窗口不足这么久时只补最短的两下，别把整个窗口耗在平 A 上。
+    BREAK_FOLLOW_UP_MIN_WINDOW = 1.6
     # 敌方强力攻击的十字闪光，动作优先级：
     #   F 破盾 > 格挡 > 连招 > R/E/Q 与切人 > 闪避 > 平 A
     # 黄闪：先闪避再格挡，格挡后的一整套反击连点锁住不可打断（只被下一套 F 打断）。
@@ -44,10 +47,11 @@ class DefaultScheduler(BaseScheduler):
     # 比基线 MIN_COL(0.25) 再低一档，别高于它，否则狂暴期反而更难触发。
     FURY_FLASH_MIN_COL = 0.18
     FURY_FLASH_MIN_AREA = 0.0010
-    # 校准期采样：战斗里每 RECORD_INTERVAL 秒存一帧到 logs/flash-sample/<战斗开始时间>/，
-    # 每场战斗一个新目录。除了十字闪光，还要标「地面红圈/扇形 AOE」「红色波纹」这类
-    # 需要闪避但没有十字的瞬间，所以这一段先全量开着；4K 帧一场约 300MB，磁盘满了就关。
-    RECORD_COMBAT_FRAMES = True
+    # 校准期采样：战斗里每 RECORD_INTERVAL 秒存一帧到 logs/flash-sample/<战斗开始时间>/。
+    # 4K 帧存一张 JPEG 约 40~80ms，是主循环里最大的单项开销（实测平 A 一拍从 0.165s
+    # 涨到 0.25s），而且 2 分钟战斗就要 200MB 以上。阈值已经调稳，默认关掉；要重新
+    # 标定闪避/格挡阈值时再打开，并把旧的 flash-sample 目录清掉。
+    RECORD_COMBAT_FRAMES = False
     RECORD_INTERVAL = 0.25
     # 0.25s 一帧，4 分半的战斗约 1080 帧；留到 2400 帧免得长战斗被截断。
     RECORD_MAX_FRAMES = 2400
@@ -68,6 +72,7 @@ class DefaultScheduler(BaseScheduler):
         self._break_presses = 0
         self.flash = AttackFlashDetector(self._flash_dump_dir())
         self._guard_running = False
+        self._burst_running = False
         self._last_poll = -float("inf")
         self._cached = None
         self._block_until = -float("inf")
@@ -102,6 +107,10 @@ class DefaultScheduler(BaseScheduler):
             self.recorder.maybe_save(self.combat.task.frame, self.combat.task.active_time(),
                                      self.flash.last, triggered=features is not None)
         if self._guard_running:
+            return False
+        if self._burst_running:
+            # 破盾后的补刀连点正在跑：连点内部会经过帧钩子，这里必须挡住重入，
+            # 否则一次平 A 会再触发一次破盾判定/格挡链，把窗口全耗在检测上。
             return False
         if self.try_break_shield():
             return True
@@ -220,8 +229,8 @@ class DefaultScheduler(BaseScheduler):
                 return True
             self._break_pending = False
             task.log_info(f"break shield: done {now - self._break_started_at:.2f}s after "
-                          f"{self._break_presses} press(es) -> follow-up tap")
-            task.click(down_time=self.BREAK_FOLLOW_UP_DOWN)
+                          f"{self._break_presses} press(es) -> follow-up taps")
+            self._break_follow_up()
             return True
         if not prompt:
             return False
@@ -232,6 +241,35 @@ class DefaultScheduler(BaseScheduler):
         self._break_pending = True
         self._press_break(task, prompt_alive=0.0)
         return True
+
+    def _break_follow_up(self) -> None:
+        """破盾成功后的平 A 补刀。
+
+        失衡期（BREAK）全员 ×150% 增伤，破盾那一瞬是整场伤害最高的窗口，原来只补
+        一记 0.05s 的短点击，等于把窗口让掉了。这里按实测平 A 节奏连点，段数随剩余
+        窗口收缩：窗口不够就只补两下，把时间留给角色自己的 E/重击。
+
+        整段在 ``combo_lock`` 内跑完（不接受切人），并用 ``_burst_running`` 挡住帧
+        钩子重入——连点内部每帧都会走 ``handle_frame_action``。
+        """
+        current = self.combat.get_current_char()
+        if current is None:
+            return
+        now = self.combat.task.active_time()
+        remaining = self.combat.state.broken_until - now
+        taps = self.BREAK_FOLLOW_UP_TAPS
+        if remaining < self.BREAK_FOLLOW_UP_MIN_WINDOW:
+            taps = 2
+        self.combat.task.log_info(
+            f"break follow-up: char={current.name} taps={taps} "
+            f"break_window_left={remaining:.2f}s")
+        self._release_left_button()
+        self._burst_running = True
+        try:
+            with self.combat.combo_lock():
+                current.tap_attack(taps)
+        finally:
+            self._burst_running = False
 
     def _press_break(self, task, prompt_alive: float) -> None:
         """每次按 F 都记账：漏按和重按都靠这条日志回看。

@@ -33,7 +33,11 @@ class Anais(BaseChar):
     def do_perform(self) -> None:
         # 顺序不能反：E 先产 1 枚光印记，R 消耗光印记才会给全队重击 +15%。
         # 没有印记时 R 只是一段伤害，重击增伤会白白浪费，所以等有印记再放。
-        e_ok = self.cast_skill("e")
+        #
+        # E 必须确认 + 等演出：切入瞬间的切换动画会吃掉按键，而旧写法「发出去就算
+        # 成功」会让 has_mark 误判为真，于是 R 放出来了、E 根本没出——实机看到的就是
+        # 「切艾妮丝直接 R、没有 E」。settle 让 R 等 E 的收招结束再发。
+        e_ok = self.cast_skill("e", require_confirm=True, settle=0.45)
         has_mark = e_ok or self.state.element_marks.get("light", 0) > 0
         r_ok = self.cast_skill("r") if has_mark else False
         if not has_mark:

@@ -30,6 +30,33 @@ ok-ap 本地战斗逻辑备份。用于在 ok-ap 官方自动更新（`AUTO_UPDA
 
 官方原版 4 个角色（涂山小玉 / 末音 / 米蒂 / 米砂）未改动，不在本仓库内。
 
+## 改代码的正确流程（重要）
+
+自动还原启用后，**直接改 `working/src` 会被下一次解释器启动覆盖回去**
+（已经踩过：改完 `py_compile` 一跑，三个文件立刻被 payload 的老版本还原）。
+真源只有两处：本仓库的 `src/` 与 `site-packages/ok_ap_restore_payload/src/`。
+
+```bash
+# 1. 改仓库里的 src/（权威副本）
+# 2. 部署到 ok-ap（同时更新 payload 与补丁器）
+python deploy.py
+# 3. 跑回归测试
+cd "<ok-ap working>" && ../python/python.exe -m unittest discover -s tests -v
+# 4. 重启 ok-ap
+```
+
+`tests/test_combat_patches.py` 用假 Combat/Task 驱动，不需要开游戏，覆盖：
+艾妮丝 E→R 顺序、破盾补刀段数、HUD 被遮挡时平 A 不卡死。
+
+## 2026-12-03 修复记录
+
+| 现象 | 根因 | 修改 |
+|---|---|---|
+| 切艾妮丝后直接放 R、没有 E | `cast_skill("e")` 默认模式「发键即算成功」，切入动画吃掉 E 时仍回报成功，`has_mark` 误判 → R 白放 | `Anais` 改用 `require_confirm=True` + `settle=0.45`；`cast_skill` 新增 `settle` 参数（确认后等演出收招） |
+| F 破盾后不补平 A | 破解分支只发一记 0.05s 短点击，等于让掉 ×150% 失衡窗口 | 新增 `_break_follow_up()`：按平 A 节奏连点 4 下（窗口不足 1.6s 时 2 下），整段在 `combo_lock` 内，`_burst_running` 防帧钩子重入 |
+| 角色站原地不动作 | `action_frames` 只交付「HUD 确认当前角色」的帧，首领演出/星决技遮住队伍栏时，平 A 与蓄力拿不到帧，直接空转等待 | `action_frames(..., require_hud=False)`：`normal_attack` / `wait_action` 在 HUD 不可见时继续发输入；读技能图标仍要求 HUD |
+| 平 A 节奏偏慢（0.165s → 0.25s/拍） | 每 0.25s 存一张 4K JPEG（40~80ms/张），是主循环最大单项开销 | `RECORD_COMBAT_FRAMES = False`，需要重新标定闪避阈值时再打开 |
+
 ## 还原方法
 
 ### 常规：自动还原（已配置）
