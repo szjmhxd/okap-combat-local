@@ -29,7 +29,11 @@ _LOG_NAME = "ok-ap-autopatch.log"
 
 # 生效基线：只有这些 app 版本才执行整文件还原。
 # 官方发新版本后，先确认本地 payload 仍能 import / 跑通，再把新版本号加进来。
-_RESTORE_BASELINE = {"v0.7.0"}
+# v0.8.0 核对记录（2026-12-03）：
+#   - src/char/* 官方未动；
+#   - src/combat/combat.py 仅新增 acquire_target()（刷闪用），已同步进 payload；
+#   - commission_daily_task.py 官方重写体力读取与结算页，比本地补丁更完整，不再还原该文件。
+_RESTORE_BASELINE = {"v0.7.0", "v0.8.0"}
 
 # 需要还原的文件（相对 working/）。活动/录制/闪白三个本地新增模块被
 # combat.py 与 default_scheduler.py 硬引用，缺一个就 ImportError，必须一起还原。

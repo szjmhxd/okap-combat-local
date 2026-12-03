@@ -8,18 +8,20 @@ ok-ap 本地战斗逻辑备份。用于在 ok-ap 官方自动更新（`AUTO_UPDA
 - `working/` 下的本地改动全部丢失：角色实现被还原成 5 行占位类，`base_char.py` 从 566 行变回 256 行。
 - 官方从 v0.6.0（`5a6310a`）到 v0.7.0 **没有修改** `src/char` 与 `src/combat`，所以覆盖纯属误伤。
 - 本仓库是覆盖后从 WorkBuddy 文件历史重建的版本，已通过 `py_compile` 与 `import` 验证。
+- 2026-12-03 23:04，ok-ap 又自动更新到 **v0.8.0**（commit `214b23a`），再次整目录覆盖。
+  版本闸门按设计拦下（`[SKIP-RESTORE]`），人工核对兼容后加入白名单并还原，见下方「v0.8.0 兼容核对」。
 
 ## 内容
 
 | 文件 | 行数 | 说明 |
 |---|---|---|
-| `src/char/base_char.py` | 566 | 技能确认/重按、tap/hold/guard/dodge、CD 反推、元素印记 |
+| `src/char/base_char.py` | 585 | 技能确认/重按、tap/hold/guard/dodge、CD 反推、元素印记 |
 | `src/char/shalle.py` | 48 | 夏儿：主 C 站场，E→0.7s→3.6s 重击→R/Q→8A |
 | `src/char/abby.py` | 96 | 阿比：破盾手，E→2.5s 重击→R/Q→12A→3.5s 重击，狂暴 MUST |
-| `src/char/anais.py` | 47 | 艾妮丝：纯辅助，E→有光印记才 R→Q，不占场平 A |
-| `src/combat/combat.py` | 629 | combo_lock、break/fury 判定、allies_acted_since、切人确认 |
+| `src/char/anais.py` | 51 | 艾妮丝：纯辅助，E（确认）→有光印记才 R→Q，不占场平 A |
+| `src/combat/combat.py` | 634 | combo_lock、break/fury 判定、allies_acted_since、切人确认、acquire_target |
 | `src/combat/combat_state.py` | 101 | 槽位状态、HUD 读取 |
-| `src/combat/default_scheduler.py` | 325 | 破盾窗口、黄闪格挡链、红闪闪避、站场保 E、入场协技优先 |
+| `src/combat/default_scheduler.py` | 363 | 破盾窗口、破盾连击、黄闪格挡链、红闪闪避、站场保 E、入场协技优先 |
 | `src/combat/activity.py` | 新增 | 本地新增文件，官方无 |
 | `src/combat/frame_recorder.py` | 新增 | 本地新增文件，官方无 |
 | `src/image/combat_hud.py` | 270 | BossState、盾徽提示、assist_ready、_debug_shield |
@@ -66,16 +68,31 @@ cd "<ok-ap working>" && ../python/python.exe -m unittest discover -s tests -v
 机制：
 - payload 放在 `python/Lib/site-packages/ok_ap_restore_payload/src/...`，**不在 `working/` 下**，官方更新覆盖不到。
 - `sitecustomize.py` 在解释器启动时调用 `ok_ap_autopatch.install(working)`：
-  1. 读 `app.json` 的 `current_version`，命中 `_RESTORE_BASELINE`（当前 `v0.7.0`）才还原；
+  1. 读 `app.json` 的 `current_version`，命中 `_RESTORE_BASELINE`（当前 `v0.7.0` / `v0.8.0`）才还原；
   2. 逐个比对 11 个文件，内容不同才写盘（幂等，不会每次改 mtime 触发重编译）；
   3. 覆盖前把官方原版快照到 `working/logs/okap-restore-upstream/<时间戳>/`；
   4. 再跑 v1 的 5 条字符串补丁（锚点找不到就跳过）。
 - 日志在 `working/logs/ok-ap-autopatch.log`，关键字 `[RESTORE]` / `[SKIP-RESTORE]`。
 
-官方发了新版本（如 v0.8.0）后会自动**停止还原**并记录
-`[SKIP-RESTORE] app version='v0.8.0' not in baseline`。确认本地逻辑在新版跑得通后，
+官方发了新版本时会自动**停止还原**并记录
+`[SKIP-RESTORE] app version='vX.Y.Z' not in baseline`。确认本地逻辑在新版跑得通后，
 把版本号加进 `ok_ap_autopatch.py` 的 `_RESTORE_BASELINE` 即可。
 临时强制还原可用环境变量 `OKAP_FORCE_RESTORE=1`。
+
+### v0.8.0 兼容核对（2026-12-03）
+
+官方 v0.8.0（`214b23a`）新增路径管理与刷闪（#108），对战斗相关只动了两处：
+
+| 官方变动 | 影响 | 处理 |
+|---|---|---|
+| `src/combat/combat.py` 新增 `acquire_target()`（中键索敌） | `src/route/shiny_scheduler.py:72` 的 `ShinyRouteCombat` 继承 `Combat` 并调用它，直接覆盖回旧版会 `AttributeError`，刷闪直接崩 | 已把该方法同步进 payload 的 `combat.py`（629 → 634 行） |
+| `commission_daily_task.py` 重写体力读取 + 新增开箱结算页选倍数 | 官方 `_read_power` 用正则 `\d+/\d+`，比本地 power OCR 补丁更完整；结算页是新功能 | 该文件本来就不在还原列表，保持官方版；power OCR 补丁已自然 SKIP |
+| `src/char/*` | 完全未改动 | 直接还原 |
+| `src/patches/cascade_dropdown_patch.py` 新增 | 官方自带，与本地补丁器无关 | 不处理 |
+
+还原后 `Combat.acquire_target` / `ShinyRouteCombat` / `import src.route.shiny_scheduler`
+全部通过，`tests/` 7 个用例仍全过。**注意 `src/route` 是 v0.8.0 新增模块，
+每次官方改战斗基类都要重新核对它的调用点。**
 
 ### 全量重装后：重新部署
 
