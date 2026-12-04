@@ -76,6 +76,7 @@ class RadarSampleTask(BaseGameTask):
             "按锚点名存档到固定目录，用于特殊精灵雷达图标的样本集。"
         )
         self.default_config = {
+            "单点试跑": "-",
             "存档目录": DEFAULT_OUTPUT,
             "锚点范围": "全部",
             "区域": "全部",
@@ -88,7 +89,27 @@ class RadarSampleTask(BaseGameTask):
             "涂黑左下角ID": True,
             "完成后打开目录": False,
         }
+
+        # 单点试跑的下拉项：先跑一个点确认 V 的弹出时机，再放开批量。
+        self._single: dict[str, tuple] = {}
+        single_groups: dict[str, list[str]] = {}
+        for area in map_catalog().values():
+            keys = single_groups.setdefault(area.name, [])
+            for point in area.waypoints:
+                key = f"{area.id}/{point.id}"
+                self._single[key] = (area, point)
+                keys.append(key)
+
         self.config_type = {
+            "单点试跑": {
+                "type": "drop_down",
+                "options": ["-"] + list(self._single),
+                "option_groups": {"（不启用）": ["-"], **single_groups},
+                "option_labels": {
+                    "-": "（不启用，按下面的范围跑）",
+                    **{key: point.name for key, (_, point) in self._single.items()},
+                },
+            },
             "存档目录": {"type": "text_edit"},
             "锚点范围": {"type": "drop_down", "options": list(_CATEGORY_FILTERS)},
             "区域": {"type": "drop_down", "options": ["全部"] + [area.name for area in map_catalog().values()]},
@@ -210,6 +231,13 @@ class RadarSampleTask(BaseGameTask):
 
     def _collect_targets(self) -> list[tuple]:
         """按配置筛选要跑的 (区域, 锚点)，保持地图与锚点的原始顺序。"""
+        single = str(self.config.get("单点试跑", "-") or "-")
+        if single not in ("", "-"):
+            hit = self._single.get(single)
+            if hit is not None:
+                return [hit]
+            self.log_warning(f"单点试跑的选择无效：{single}，改按范围执行。")
+
         filters = _CATEGORY_FILTERS.get(str(self.config.get("锚点范围", "全部")), None)
         area_choice = str(self.config.get("区域", "全部"))
         targets = []
