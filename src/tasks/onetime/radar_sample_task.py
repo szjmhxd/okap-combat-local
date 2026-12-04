@@ -37,6 +37,11 @@ _CATEGORY_FILTERS: dict[str, set[str] | None] = {
     "排除首领与委托": {"transfer_node", "sub_transfer_node", "cross_map_transfer", "abyss_tower"},
 }
 
+# 区域下拉的快捷项。家园是路牌交互、夏露露村只有 2 个点，
+# 批量采集时通常直接跳过，省得每个点都卡一次超时。
+EXCLUDE_HOME_AND_VILLAGE = "全部（排除家园与夏露露村）"
+_EXCLUDED_AREAS = {"家园", "夏露露村"}
+
 _ILLEGAL = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
@@ -112,7 +117,11 @@ class RadarSampleTask(BaseGameTask):
             },
             "存档目录": {"type": "text_edit"},
             "锚点范围": {"type": "drop_down", "options": list(_CATEGORY_FILTERS)},
-            "区域": {"type": "drop_down", "options": ["全部"] + [area.name for area in map_catalog().values()]},
+            "区域": {
+                "type": "drop_down",
+                "options": ["全部", EXCLUDE_HOME_AND_VILLAGE]
+                + [area.name for area in map_catalog().values()],
+            },
         }
 
     # ── 主流程 ─────────────────────────────────────────
@@ -221,8 +230,15 @@ class RadarSampleTask(BaseGameTask):
                 shot = make_bottom_left_black(shot)
 
             path = area_dir / f"{stem}_{idx + 1}.png"
-            if not cv2.imwrite(str(path), shot):
-                raise RuntimeError(f"写入失败：{path}")
+            # cv2.imwrite 在 Windows 上走窄字符 API，中文路径会静默返回 False，
+            # 而区域名/锚点名都是中文，所以先编码再用 Python 写盘。
+            encoded, buffer = cv2.imencode(".png", shot)
+            if not encoded:
+                raise RuntimeError(f"PNG 编码失败：{path.name}")
+            try:
+                path.write_bytes(buffer.tobytes())
+            except OSError as exc:
+                raise RuntimeError(f"写入失败：{path}（{exc}）") from exc
             files.append(str(path))
 
         if bool(self.config.get("再按V关闭雷达", True)):
@@ -240,9 +256,14 @@ class RadarSampleTask(BaseGameTask):
 
         filters = _CATEGORY_FILTERS.get(str(self.config.get("锚点范围", "全部")), None)
         area_choice = str(self.config.get("区域", "全部"))
+        exclude = _EXCLUDED_AREAS if area_choice == EXCLUDE_HOME_AND_VILLAGE else set()
+        only = None if area_choice in ("全部", EXCLUDE_HOME_AND_VILLAGE) else area_choice
+
         targets = []
         for area in map_catalog().values():
-            if area_choice not in ("全部", area.name):
+            if area.name in exclude:
+                continue
+            if only is not None and area.name != only:
                 continue
             for point in area.waypoints:
                 if filters is not None and point.category not in filters:
