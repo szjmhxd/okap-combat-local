@@ -24,13 +24,51 @@ ok-ap 本地战斗逻辑备份。用于在 ok-ap 官方自动更新（`AUTO_UPDA
 | `src/combat/default_scheduler.py` | 363 | 破盾窗口、破盾连击、黄闪格挡链、红闪闪避、站场保 E、入场协技优先 |
 | `src/combat/activity.py` | 新增 | 本地新增文件，官方无 |
 | `src/combat/frame_recorder.py` | 新增 | 本地新增文件，官方无 |
-| `src/image/combat_hud.py` | 270 | BossState、盾徽提示、assist_ready、_debug_shield |
+| `src/image/combat_hud.py` | 299 | BossState、盾徽提示、assist_ready、_debug_shield；已并入 v0.8.1 血条双色带判定 |
 | `src/image/attack_flash.py` | 新增 | 本地新增文件，官方无 |
+| `src/tasks/onetime/radar_sample_task.py` | 258 | 私有工具：逐锚点传送 + 按 V 截图，产出雷达样本集（官方无此文件） |
 | `patches/ok_ap_autopatch.py` | 整文件还原 + 字符串补丁，位于 `python/Lib/site-packages/` |
 | `patches/sitecustomize.py` | 解释器启动钩子，调用补丁器 |
 | `deploy.py` | 一键部署：把 `src/` 与 `patches/` 装到 ok-ap 目录 |
 
 官方原版 4 个角色（涂山小玉 / 末音 / 米蒂 / 米砂）未改动，不在本仓库内。
+
+## 雷达采样工具（私有采集脚本）
+
+`src/tasks/onetime/radar_sample_task.py` 是独立于战斗层的采集工具，用途是给「按 V 显示的特殊精灵雷达图标」准备样本集与回归图。
+
+**做什么**：按 `assets/map/*/map.json` 的锚点清单，逐个 `teleport_to` 传送、校验落地、按 V 打开雷达、连拍 N 张、再按 V 关闭，然后跑下一个点。
+
+**入口**：部署后重启 ok-ap，任务列表里出现「雷达采样」，点开即可运行；参数在任务面板里调。
+
+**输出**：
+
+```
+samples/radar/
+  ├─ manifest.json                       # 每点状态/耗时/文件列表，断点续跑依据
+  ├─ 新芽山谷/
+  │    ├─ 1000001_狼嚎平原·星脉节点_1.png
+  │    └─ 1000001_狼嚎平原·星脉节点_2.png
+  └─ 弗利斯城邦/ ...
+```
+
+存档目录默认指向本仓库 `samples/radar`（可在任务配置里改绝对路径）。**不要存 ok-ap 的 `screenshots/`**：框架启动时会清理该目录（超 300MB 清空、7 天前删除），样本会被误删。
+
+**锚点规模**：全部 44 个（新芽山谷 20 / 弗利斯城邦 18 / 夏露露村 2 / 家园 4）。任务里的「锚点范围」可筛选：
+
+| 档位 | 点数 | 说明 |
+|---|---|---|
+| 全部 | 44 | 含首领、幻域兽、委托点、家园路牌 |
+| 仅星脉节点 | 10 | 主传送点 |
+| 星脉＋简易节点 | 26 | 纯野外传送点，成功率最高 |
+| 排除首领与委托 | 29 | 去掉 7 个 boss/2 个幻域兽/2 个委托点 |
+
+**预期情况**：星脉节点与简易节点都能正常传送；家园 4 个是路牌（`home_roadsign`），需要站在路牌旁才出交互，从世界地图直接传送可能失败；首领/委托/幻域兽图标通常只有「追踪」没有「传送」，会抛 `WaypointLockedError`。失败点不会中断任务，会写进 manifest 的 `status=fail` 并从下一个点继续。
+
+**断点续跑**：`跳过已完成` 默认开启，已有 `_1.png` 的点直接跳过；改过参数想重拍就先删对应目录，或关掉该开关。
+
+**样本是否入库**：`samples/` 默认不进 git（88 张 1080p 截图约 150MB+，会让 clone 变得很慢）。要备份样本另行压缩归档；确实需要入库时再单独处理 LFS。
+
 
 ## 改代码的正确流程（重要）
 

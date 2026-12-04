@@ -21,10 +21,30 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_APP = r"C:/Game-OneDragon/ok-ap/data/apps/ok-ap"
 
 FILES = [
+    # 角色打法模板（按战斗定位标签分档），必须排在其它 char 之前拷。
+    "src/char/_roles.py",
     "src/char/base_char.py",
-    "src/char/shalle.py",
+    # 按战斗定位总表重写的 20 个角色（官方 4 个：涂山小玉/米砂/末音/米蒂不动）。
     "src/char/abby.py",
     "src/char/anais.py",
+    "src/char/cathbelle.py",
+    "src/char/faridah.py",
+    "src/char/han_youyou.py",
+    "src/char/katalua.py",
+    "src/char/lan_xiangzi.py",
+    "src/char/lily.py",
+    "src/char/luoqing.py",
+    "src/char/luruka.py",
+    "src/char/maple.py",
+    "src/char/minamoto_chiyo.py",
+    "src/char/nono.py",
+    "src/char/peipei.py",
+    "src/char/pengpeng.py",
+    "src/char/ruby.py",
+    "src/char/shalle.py",
+    "src/char/starborn.py",
+    "src/char/symphoria.py",
+    "src/char/terara.py",
     "src/combat/combat.py",
     "src/combat/combat_state.py",
     "src/combat/default_scheduler.py",
@@ -32,6 +52,8 @@ FILES = [
     "src/combat/frame_recorder.py",
     "src/image/combat_hud.py",
     "src/image/attack_flash.py",
+    # 私有工具：雷达采样（逐锚点传送 + 按 V 截图）
+    "src/tasks/onetime/radar_sample_task.py",
 ]
 
 

@@ -33,15 +33,41 @@ _LOG_NAME = "ok-ap-autopatch.log"
 #   - src/char/* 官方未动；
 #   - src/combat/combat.py 仅新增 acquire_target()（刷闪用），已同步进 payload；
 #   - commission_daily_task.py 官方重写体力读取与结算页，比本地补丁更完整，不再还原该文件。
-_RESTORE_BASELINE = {"v0.7.0", "v0.8.0"}
+# v0.8.1 核对记录（2026-12-04）：
+#   - src/char/* 官方未动，base_char.py / combat.py 均无变更；
+#   - src/image/combat_hud.py 官方修了小玉挥扇粉色弧光误判血条（新增
+#     _has_health_gradient + 短横核），已把该修复手工移植进 payload 的同名文件，
+#     其余本地扩展（破盾提示识别等）保持不变；
+#   - route/* 与 commission/kibo_hunt 官方改动不影响本地覆盖文件。
+_RESTORE_BASELINE = {"v0.7.0", "v0.8.0", "v0.8.1"}
 
 # 需要还原的文件（相对 working/）。活动/录制/闪白三个本地新增模块被
 # combat.py 与 default_scheduler.py 硬引用，缺一个就 ImportError，必须一起还原。
 _RESTORE_FILES = [
+    # 角色打法模板（按战斗定位标签分档）
+    os.path.join("src", "char", "_roles.py"),
     os.path.join("src", "char", "base_char.py"),
-    os.path.join("src", "char", "shalle.py"),
+    # 按战斗定位总表重写的 20 个角色（官方 4 个不动）
     os.path.join("src", "char", "abby.py"),
     os.path.join("src", "char", "anais.py"),
+    os.path.join("src", "char", "cathbelle.py"),
+    os.path.join("src", "char", "faridah.py"),
+    os.path.join("src", "char", "han_youyou.py"),
+    os.path.join("src", "char", "katalua.py"),
+    os.path.join("src", "char", "lan_xiangzi.py"),
+    os.path.join("src", "char", "lily.py"),
+    os.path.join("src", "char", "luoqing.py"),
+    os.path.join("src", "char", "luruka.py"),
+    os.path.join("src", "char", "maple.py"),
+    os.path.join("src", "char", "minamoto_chiyo.py"),
+    os.path.join("src", "char", "nono.py"),
+    os.path.join("src", "char", "peipei.py"),
+    os.path.join("src", "char", "pengpeng.py"),
+    os.path.join("src", "char", "ruby.py"),
+    os.path.join("src", "char", "shalle.py"),
+    os.path.join("src", "char", "starborn.py"),
+    os.path.join("src", "char", "symphoria.py"),
+    os.path.join("src", "char", "terara.py"),
     os.path.join("src", "combat", "combat.py"),
     os.path.join("src", "combat", "combat_state.py"),
     os.path.join("src", "combat", "default_scheduler.py"),
@@ -49,6 +75,8 @@ _RESTORE_FILES = [
     os.path.join("src", "combat", "frame_recorder.py"),
     os.path.join("src", "image", "combat_hud.py"),
     os.path.join("src", "image", "attack_flash.py"),
+    # 私有工具：雷达采样（逐锚点传送 + 按 V 截图）。官方无此文件，属新增而非覆盖。
+    os.path.join("src", "tasks", "onetime", "radar_sample_task.py"),
 ]
 
 
@@ -286,6 +314,11 @@ _P_POWER_NEW = '''    def _get_power(self):
                 if current.isdigit() and total.isdigit():
                     return int(current)'''
 
+_P_TASK_OLD = '''        ["src.tasks.onetime.run_route_task", "RunRouteTask"],'''
+
+_P_TASK_NEW = '''        ["src.tasks.onetime.run_route_task", "RunRouteTask"],
+        ["src.tasks.onetime.radar_sample_task", "RadarSampleTask"],'''
+
 _PATCHES = [
     (
         "any() TypeError",
@@ -321,6 +354,13 @@ _PATCHES = [
         "current, _, total = result.partition('/')",
         _P_POWER_OLD,
         _P_POWER_NEW,
+    ),
+    (
+        "register radar sample task",
+        os.path.join("src", "config.py"),
+        "RadarSampleTask",
+        _P_TASK_OLD,
+        _P_TASK_NEW,
     ),
 ]
 
