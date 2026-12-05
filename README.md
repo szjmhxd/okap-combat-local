@@ -2,6 +2,11 @@
 
 ok-ap 本地战斗逻辑备份。用于在 ok-ap 官方自动更新（`AUTO_UPDATE`）覆盖 `working/src` 后快速还原。
 
+> **每次改了什么 → [CHANGELOG.md](CHANGELOG.md)**（按日期倒序，含改动原因、文件、官方覆盖后的处理方式）
+>
+> **官方更新后先体检**：`python tools/check_state.py`
+> 会告诉你版本闸门是否放行、哪些文件被官方覆盖、最近一次还原的结果。
+
 ## 背景
 
 - 2026-12-02 21:19，ok-ap 自动更新到 **v0.7.0**（commit `9923ecf`），整目录覆盖 `working/src`。
@@ -10,6 +15,8 @@ ok-ap 本地战斗逻辑备份。用于在 ok-ap 官方自动更新（`AUTO_UPDA
 - 本仓库是覆盖后从 WorkBuddy 文件历史重建的版本，已通过 `py_compile` 与 `import` 验证。
 - 2026-12-03 23:04，ok-ap 又自动更新到 **v0.8.0**（commit `214b23a`），再次整目录覆盖。
   版本闸门按设计拦下（`[SKIP-RESTORE]`），人工核对兼容后加入白名单并还原，见下方「v0.8.0 兼容核对」。
+- 2026-12-05 02:02，更新到 **v0.9.0**（引入「战斗方案」，`Combat(task, META)` 改为 `Combat(task)`）。
+  已适配并放行，本地 `combat.py` 现为 649 行，详见 CHANGELOG。
 
 ## 内容
 
@@ -19,17 +26,20 @@ ok-ap 本地战斗逻辑备份。用于在 ok-ap 官方自动更新（`AUTO_UPDA
 | `src/char/shalle.py` | 48 | 夏儿：主 C 站场，E→0.7s→3.6s 重击→R/Q→8A |
 | `src/char/abby.py` | 96 | 阿比：破盾手，E→2.5s 重击→R/Q→12A→3.5s 重击，狂暴 MUST |
 | `src/char/anais.py` | 51 | 艾妮丝：纯辅助，E（确认）→有光印记才 R→Q，不占场平 A |
-| `src/combat/combat.py` | 634 | combo_lock、break/fury 判定、allies_acted_since、切人确认、acquire_target |
+| `src/combat/combat.py` | 649 | combo_lock、break/fury 判定、allies_acted_since、切人确认、acquire_target；v0.9.0 起 `meta` 可省略，按「战斗方案」加载 |
 | `src/combat/combat_state.py` | 101 | 槽位状态、HUD 读取 |
 | `src/combat/default_scheduler.py` | 363 | 破盾窗口、破盾连击、黄闪格挡链、红闪闪避、站场保 E、入场协技优先 |
 | `src/combat/activity.py` | 新增 | 本地新增文件，官方无 |
 | `src/combat/frame_recorder.py` | 新增 | 本地新增文件，官方无 |
 | `src/image/combat_hud.py` | 299 | BossState、盾徽提示、assist_ready、_debug_shield；已并入 v0.8.1 血条双色带判定 |
 | `src/image/attack_flash.py` | 新增 | 本地新增文件，官方无 |
-| `src/tasks/onetime/radar_sample_task.py` | 258 | 私有工具：逐锚点传送 + 按 V 截图，产出雷达样本集（官方无此文件） |
+| `src/tasks/onetime/radar_sample_task.py` | 312 | 私有工具：逐锚点传送 + 按 V 截图，产出雷达样本集（官方无此文件） |
 | `patches/ok_ap_autopatch.py` | 整文件还原 + 字符串补丁，位于 `python/Lib/site-packages/` |
 | `patches/sitecustomize.py` | 解释器启动钩子，调用补丁器 |
 | `deploy.py` | 一键部署：把 `src/` 与 `patches/` 装到 ok-ap 目录 |
+| `tools/check_state.py` | 体检：版本闸门是否放行、哪些文件被官方覆盖 |
+| `tools/scan_radar_samples.py` | 扫采样图，找出含特殊精灵标记的图片 |
+| `tools/local_baseline.json` | 30 个文件的 sha256/行数快照，供体检比对 |
 
 官方原版 4 个角色（涂山小玉 / 末音 / 米蒂 / 米砂）未改动，不在本仓库内。
 
@@ -80,9 +90,12 @@ samples/radar/
 # 1. 改仓库里的 src/（权威副本）
 # 2. 部署到 ok-ap（同时更新 payload 与补丁器）
 python deploy.py
-# 3. 跑回归测试
+# 3. 改过 src/ 就刷新文件快照，否则体检会误报「不一致」
+python tools/check_state.py --write
+# 4. 跑回归测试
 cd "<ok-ap working>" && ../python/python.exe -m unittest discover -s tests -v
-# 4. 重启 ok-ap
+# 5. 重启 ok-ap，再确认体检通过
+python tools/check_state.py
 ```
 
 `tests/test_combat_patches.py` 用假 Combat/Task 驱动，不需要开游戏，覆盖：

@@ -1,0 +1,125 @@
+{
+  "generated_at": "2026-12-05 10:23:48",
+  "files": {
+    "src/char/_roles.py": {
+      "sha256": "b40020255b08987ad3a8e550d85b7eac497a466aac05bbf7c0d6987bda168612",
+      "lines": 128
+    },
+    "src/char/abby.py": {
+      "sha256": "92d3e8eab1e6790a0e148c42bfcfae1ff0224016188c86c241a03edc50ddb32f",
+      "lines": 106
+    },
+    "src/char/anais.py": {
+      "sha256": "e6d094548ca63fbb4156006f54acc95a6860b02be30b4965494d940fbcd51b8a",
+      "lines": 39
+    },
+    "src/char/base_char.py": {
+      "sha256": "acecbe31ef7b0157fc3ae48e3e1c1c5dfe1b3c97153674f3294a58a9abea4497",
+      "lines": 585
+    },
+    "src/char/cathbelle.py": {
+      "sha256": "9c6613e3424b663b030e22e2ee9f209f44e7514f6b98a0e51c2d79614b00dc13",
+      "lines": 51
+    },
+    "src/char/faridah.py": {
+      "sha256": "c9426240af289f7426702f1b12dbaba3fa8fc8e1037339897b2f6b04f8ff0560",
+      "lines": 40
+    },
+    "src/char/han_youyou.py": {
+      "sha256": "fd1ebc41ff3f9d1ff63f6a68e4c525d50504c4f584467d79fcc127c59b34ed45",
+      "lines": 42
+    },
+    "src/char/katalua.py": {
+      "sha256": "b24c6d7be239a393f36ecd1172803905d67fcf2738d0a4ba3640e7ff7596ab24",
+      "lines": 43
+    },
+    "src/char/lan_xiangzi.py": {
+      "sha256": "304174eae50346968bc03a18ad2e6f1a21ccb950df4fb144d40e5c2c91e0d1a6",
+      "lines": 44
+    },
+    "src/char/lily.py": {
+      "sha256": "2b25d83b1f4a4b0df6aa03d9b3c1e5511d207cf3fc7748b1f69d15fc5a10c081",
+      "lines": 27
+    },
+    "src/char/luoqing.py": {
+      "sha256": "152f0ad8921f5309272b7ecabbab4f8ebba654a9513873a6684f126d116f79dd",
+      "lines": 74
+    },
+    "src/char/luruka.py": {
+      "sha256": "51eb667cb95c47ff75369610e4f958db42d6078680b144d2fccb76191196f996",
+      "lines": 40
+    },
+    "src/char/maple.py": {
+      "sha256": "240ca1ea0912d0f4467d6c81d1719866a1c63a27abd7fa8c18102c03ab4fe157",
+      "lines": 93
+    },
+    "src/char/minamoto_chiyo.py": {
+      "sha256": "d77a3f5d1054a9898d09365438e226fa14afbbfec7020af64d09b353163b3a9a",
+      "lines": 51
+    },
+    "src/char/nono.py": {
+      "sha256": "0c874aa77cf56d76be0987f0820b7fb2089d1da3aa85716f6af0bd534ae31feb",
+      "lines": 42
+    },
+    "src/char/peipei.py": {
+      "sha256": "989b1bc9bdc004e191b1579679a4f55e26a79a24608ed29938727261c242ac59",
+      "lines": 64
+    },
+    "src/char/pengpeng.py": {
+      "sha256": "dc738de592aa84cb3deeab1cbf5e555fc2c60311cb10ea289aa2afc53e372eb2",
+      "lines": 45
+    },
+    "src/char/ruby.py": {
+      "sha256": "305c815592a945c276fbc641b51ea49416fba63048567e9214e7e5766cd98a1f",
+      "lines": 55
+    },
+    "src/char/shalle.py": {
+      "sha256": "2a692e1a965211a5b1a8ec7bdc580a0a839e1efd205673722fee0e4d1a30ca77",
+      "lines": 62
+    },
+    "src/char/starborn.py": {
+      "sha256": "d0e5388358290e2f57510df5127411ced5899cf4a0c804188696ab571a0d989b",
+      "lines": 28
+    },
+    "src/char/symphoria.py": {
+      "sha256": "b694659e76f36d9cf4d75dcd702d5a5341920be3c040f43452a73453928e4b4d",
+      "lines": 45
+    },
+    "src/char/terara.py": {
+      "sha256": "cb72b2ef04e2e3920b3c4466d4ee81d199c689285a3041fa25a416486662f473",
+      "lines": 44
+    },
+    "src/combat/activity.py": {
+      "sha256": "887a7d158115cc06bf2ce8f70205a9060954f0b0c2034c4a99983c717c274946",
+      "lines": 21
+    },
+    "src/combat/combat.py": {
+      "sha256": "5ea78609e2f6a6004b6bf392248ed41ce437600d462053be5706929e4d5e9831",
+      "lines": 649
+    },
+    "src/combat/combat_state.py": {
+      "sha256": "afdf7deca3057d9ce5332cbbc2526c333e2e23a29ef48b5a0488026b52d59e14",
+      "lines": 101
+    },
+    "src/combat/default_scheduler.py": {
+      "sha256": "10f452f47bb53b30232af1bca42b0de16f0fee39ea8fbea928847285883726f8",
+      "lines": 363
+    },
+    "src/combat/frame_recorder.py": {
+      "sha256": "1b528adb2343ca6bf019c2e8ff029d1032ffda7ff06f3f09a9bc0d606ba178db",
+      "lines": 222
+    },
+    "src/image/attack_flash.py": {
+      "sha256": "8eb6519ef14fbb9de881898fe4021f3f47fd15081a9f33b4d55c967f68d96381",
+      "lines": 242
+    },
+    "src/image/combat_hud.py": {
+      "sha256": "e6e250354d27562228a3cc71fde986dd093f489644482fa6608c2c13159b8ab3",
+      "lines": 299
+    },
+    "src/tasks/onetime/radar_sample_task.py": {
+      "sha256": "fab20797111438b302c8cb9770c8255cadf207e2f79e71564b99ab22175a61b1",
+      "lines": 312
+    }
+  }
+}
