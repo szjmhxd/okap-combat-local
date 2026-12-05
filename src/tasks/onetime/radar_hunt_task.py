@@ -143,24 +143,52 @@ class RadarHuntTask(RadarSampleTask):
         self.log_info(f"雷达狩猎开始：{order}（上次命中：{self._last_hit_text(state)}）")
         self.info_set("进度", f"0/{len(targets)} 个大地图")
 
+        incomplete: list[str] = []
         for area_index, (area, points) in enumerate(targets, 1):
             self.info_set("当前大地图", area.name)
-            if not self._scan_area(area, points, run_dir, state, state_path):
-                # 命中并已抛出 FinishedException，走不到这里
+            shot_ok, shot_fail = self._scan_area(area, points, run_dir, state, state_path)
+            self.info_set("进度", f"{area_index}/{len(targets)} 个大地图")
+
+            if shot_fail:
+                incomplete.append(area.name)
+                self.log_warning(
+                    f"{area.name}：{shot_fail} 个点截图失败，未记为已清空（下次启动会重跑这个大地图）。",
+                    notify=True,
+                )
                 continue
+            if shot_ok == 0:
+                incomplete.append(area.name)
+                self.log_warning(f"{area.name}：没有一个点成功截图（多半是传送全失败），未记为已清空。")
+                continue
+
             state.setdefault("clean_areas", [])
             if area.name not in state["clean_areas"]:
                 state["clean_areas"].append(area.name)
             self._save_state(state_path, state)
-            self.log_info(f"{area.name}：{len(points)} 个点全部无标记，记为已清空。")
-            self.info_set("进度", f"{area_index}/{len(targets)} 个大地图")
+            self.log_info(f"{area.name}：{shot_ok} 个点全部无标记，记为已清空。")
+
+        if incomplete:
+            state["done"] = False
+            self._save_state(state_path, state)
+            self.log_warning(
+                f"本轮有大地图没扫完整：{'、'.join(incomplete)}。"
+                "不标记完成，下次启动会重跑这些大地图。",
+                notify=True,
+            )
+            self.info_set("结果", "未完成")
+            return
 
         self._finish_all(state_path, state)
 
-    def _scan_area(self, area, points, run_dir, state, state_path) -> bool:
-        """扫完一个大地图的所有点。有命中会抛 FinishedException，不会返回。"""
+    def _scan_area(self, area, points, run_dir, state, state_path) -> tuple[int, int]:
+        """扫完一个大地图的所有点。有命中会抛 FinishedException，不会返回。
+
+        返回 (成功判定的点数, 截图失败数)。截图失败绝不能被当成"无标记"，
+        否则一张图都没写出去也会把整个大地图记成"已清空"。
+        """
         area_dir = run_dir / _safe_name(area.name)
         total = len(points)
+        shot_ok = shot_fail = 0
         for index, point in enumerate(points, 1):
             stem = f"{point.id}_{_safe_name(point.name)}"
             self.info_set("当前点", f"{index}/{total} {point.name}")
@@ -169,7 +197,7 @@ class RadarHuntTask(RadarSampleTask):
                 self._teleport_with_retry(area, point)
             except (TaskDisabledException, FinishedException):
                 raise
-            except Exception as exc:  # noqa: BLE001 - 单点失败不影响整轮
+            except Exception as exc:  # noqa: BLE001 - 单点传送失败不影响整轮
                 self.log_warning(f"[{index}/{total}] 传送失败：{area.name}/{point.name} - {type(exc).__name__}: {exc}")
                 continue
 
@@ -178,9 +206,11 @@ class RadarHuntTask(RadarSampleTask):
             except (TaskDisabledException, FinishedException):
                 raise
             except Exception as exc:  # noqa: BLE001
+                shot_fail += 1
                 self.log_warning(f"[{index}/{total}] 截图失败：{area.name}/{point.name} - {type(exc).__name__}: {exc}")
                 continue
 
+            shot_ok += 1
             hits, best = self._detect(frame)
             self.log_info(
                 f"[{index}/{total}] {area.name}/{point.name}："
@@ -198,7 +228,7 @@ class RadarHuntTask(RadarSampleTask):
                 frame2 = self.frame
                 if frame2 is not None:
                     self._save_shot(area_dir, f"{stem}_{extra + 1}", frame2, bool(self.config.get("涂黑左下角ID", True)))
-        return True
+        return shot_ok, shot_fail
 
     # ── 命中处理 ───────────────────────────────────────
     def _on_hit(self, area, point, frame, hits, shot, state, state_path) -> None:
@@ -258,6 +288,8 @@ class RadarHuntTask(RadarSampleTask):
     # ── 抓帧 ───────────────────────────────────────────
     def _grab(self, area_dir: Path, stem: str):
         """按 V，抓目标时刻的一帧并存盘；返回 (原始帧, 实际延迟, 存盘路径)。"""
+        # _save_shot 只写文件不建目录，子目录不存在会 Errno 2（第一版就栽在这）。
+        area_dir.mkdir(parents=True, exist_ok=True)
         wait = _as_float(self.config.get("按V后等待(秒)"), 0.085)
         self.press_key("v", after_sleep=0)
         grabs = self._grab_window(wait, 0)
