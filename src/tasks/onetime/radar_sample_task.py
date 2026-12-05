@@ -15,6 +15,7 @@ import json
 import os
 import re
 import time
+from contextlib import suppress
 from pathlib import Path
 
 import cv2
@@ -22,6 +23,7 @@ import cv2
 from ok.task.exceptions import FinishedException, TaskDisabledException
 from src.config import make_bottom_left_black
 from src.core.base_game_task import BaseGameTask
+from src.core.base_mixin.map_mixin import MapUnavailableError
 from src.data.game_map import map_catalog
 from src.icons import Icons
 
@@ -86,12 +88,14 @@ class RadarSampleTask(BaseGameTask):
             "锚点范围": "全部",
             "区域": "全部",
             "每点截图数": 2,
-            "按V后等待(秒)": 1.0,
+            "按V后等待(秒)": 0.085,
             "截图间隔(秒)": 0.4,
+            "多帧窗口(毫秒)": 0,
             "传送后等待(秒)": 1.2,
             "再按V关闭雷达": True,
-            "按日期分目录": True,
+            "每次运行单独目录": True,
             "跳过已完成": True,
+            "落地校验坐标": False,
             "涂黑左下角ID": True,
             "完成后打开目录": False,
         }
@@ -128,10 +132,10 @@ class RadarSampleTask(BaseGameTask):
     # ── 主流程 ─────────────────────────────────────────
     def run(self):
         out_root = Path(str(self.config.get("存档目录") or DEFAULT_OUTPUT))
-        # 按日期分目录：同一天重跑走「跳过已完成」，跨天自动换目录，
-        # 避免昨天跑完的点在新的一天被误判为已完成而全部跳过。
-        if bool(self.config.get("按日期分目录", True)):
-            out_root = out_root / time.strftime("%Y-%m-%d")
+        # 每次运行一个独立目录（开始时刻命名），同一次运行内才走「跳过已完成」。
+        # 这样同一天反复试 V 的时机不会互相顶掉，也不会被上一次的结果误判为已完成。
+        if bool(self.config.get("每次运行单独目录", True)):
+            out_root = out_root / time.strftime("%Y-%m-%d_%H-%M-%S")
         try:
             out_root.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -161,7 +165,10 @@ class RadarSampleTask(BaseGameTask):
 
             began = time.time()
             try:
-                self.teleport_to(area.id, point.id)
+                if bool(self.config.get("落地校验坐标", False)):
+                    self.teleport_to(area.id, point.id)
+                else:
+                    self._teleport_fast(area, point)
             except (TaskDisabledException, FinishedException):
                 raise
             except Exception as exc:  # noqa: BLE001 - 单点失败不影响整体
@@ -208,47 +215,122 @@ class RadarSampleTask(BaseGameTask):
 
     # ── 采集 ───────────────────────────────────────────
     def _capture(self, area_dir: Path, stem: str) -> list[str]:
-        """按 V 打开雷达，连拍 N 张，再关闭雷达。返回图片路径列表。"""
+        """按 V 显现标记，在指定毫秒时刻抓图，再关闭雷达。
+
+        V 的显现窗口很窄（约 80~90ms），不能用 ``self.sleep``：执行器按 100ms
+        粒度检查退出事件，0.085 会被拖到 0.1 以后，正好错过。这里改用
+        ``perf_counter`` + ``next_frame()`` 逼近目标时刻，并记录实际延迟。
+        """
         area_dir.mkdir(parents=True, exist_ok=True)
 
         self.sleep(_as_float(self.config.get("传送后等待(秒)"), 1.2))
-        self.press_key("v", after_sleep=0)
-        self.sleep(_as_float(self.config.get("按V后等待(秒)"), 1.0))
-
+        wait = _as_float(self.config.get("按V后等待(秒)"), 0.085)
         count = max(1, _as_int(self.config.get("每点截图数"), 2))
         gap = _as_float(self.config.get("截图间隔(秒)"), 0.4)
+        window = _as_float(self.config.get("多帧窗口(毫秒)"), 0) / 1000.0
         black_uid = bool(self.config.get("涂黑左下角ID", True))
-        files: list[str] = []
 
-        for idx in range(count):
-            if idx:
-                self.sleep(gap)
+        self.press_key("v", after_sleep=0)
+        grabs = self._grab_window(wait, window)
+        if not grabs:
+            raise RuntimeError("取不到游戏画面")
+
+        files: list[str] = []
+        nearest = min(range(len(grabs)), key=lambda i: abs(grabs[i][1] - wait))
+        shot, delay = grabs[nearest]
+        files.append(self._save_shot(area_dir, f"{stem}_1", shot, black_uid))
+        self.log_info(f"按V后 {delay * 1000:.0f} ms 抓图（目标 {wait * 1000:.0f} ms）")
+        self.info_set("实际延迟", f"{delay * 1000:.0f}ms")
+
+        if window > 0:
+            # 窗口模式：窗口内其余帧也存下来，文件名带毫秒，方便直接挑最干净的那张。
+            for index, (extra, extra_delay) in enumerate(grabs):
+                if index == nearest:
+                    continue
+                suffix = f"{stem}_1+{extra_delay * 1000:.0f}ms"
+                files.append(self._save_shot(area_dir, suffix, extra, black_uid))
+
+        for idx in range(1, count):
+            self.sleep(gap)
             frame = self.frame
             if frame is None:
                 self.sleep(0.2)
                 frame = self.frame
             if frame is None:
                 raise RuntimeError("取不到游戏画面")
-
-            shot = frame.copy()
-            if black_uid:
-                shot = make_bottom_left_black(shot)
-
-            path = area_dir / f"{stem}_{idx + 1}.png"
-            # cv2.imwrite 在 Windows 上走窄字符 API，中文路径会静默返回 False，
-            # 而区域名/锚点名都是中文，所以先编码再用 Python 写盘。
-            encoded, buffer = cv2.imencode(".png", shot)
-            if not encoded:
-                raise RuntimeError(f"PNG 编码失败：{path.name}")
-            try:
-                path.write_bytes(buffer.tobytes())
-            except OSError as exc:
-                raise RuntimeError(f"写入失败：{path}（{exc}）") from exc
-            files.append(str(path))
+            files.append(self._save_shot(area_dir, f"{stem}_{idx + 1}", frame, black_uid))
 
         if bool(self.config.get("再按V关闭雷达", True)):
             self.press_key("v", after_sleep=0.6)
         return files
+
+    def _grab_window(self, target: float, window: float) -> list[tuple]:
+        """按 V 之后抓取目标时刻附近的帧，返回 [(帧, 实际延迟秒)]，按时间升序。
+
+        ``window=0`` 时只保留离 target 最近的一帧；否则保留 [target, target+window]
+        区间内抓到的所有帧，用来对着看哪一帧标记还没散。
+        """
+        start = time.perf_counter()
+        tail = max(0.05, window)
+        grabs: list[tuple] = []
+        while True:
+            elapsed = time.perf_counter() - start
+            if elapsed + 0.03 < target:
+                # 离目标还早就粗睡，避免空转把 CPU 拉满。
+                time.sleep(min(max(target - elapsed - 0.02, 0.005), 0.05))
+                continue
+            frame = self.next_frame()
+            if frame is None:
+                break
+            elapsed = time.perf_counter() - start
+            grabs.append((frame.copy(), elapsed))
+            if elapsed >= target + tail:
+                break
+        if not grabs:
+            return []
+        if window <= 0:
+            nearest = min(range(len(grabs)), key=lambda i: abs(grabs[i][1] - target))
+            return [grabs[nearest]]
+        return [g for g in grabs if target - 0.02 <= g[1] <= target + window] or grabs
+
+    def _save_shot(self, area_dir: Path, name_stem: str, frame, black_uid: bool) -> str:
+        """把一帧写盘。帧可以是缓存帧，这里自行拷贝，调用方不必复制。"""
+        shot = frame.copy()
+        if black_uid:
+            shot = make_bottom_left_black(shot)
+
+        path = area_dir / f"{name_stem}.png"
+        # cv2.imwrite 在 Windows 上走窄字符 API，中文路径会静默返回 False，
+        # 而区域名/锚点名都是中文，所以先编码再用 Python 写盘。
+        encoded, buffer = cv2.imencode(".png", shot)
+        if not encoded:
+            raise RuntimeError(f"PNG 编码失败：{path.name}")
+        try:
+            path.write_bytes(buffer.tobytes())
+        except OSError as exc:
+            raise RuntimeError(f"写入失败：{path}（{exc}）") from exc
+        return str(path)
+
+    def _teleport_fast(self, area, point) -> None:
+        """只传送、等 HUD 落地，不做坐标校验。
+
+        官方 ``teleport_to`` 末尾会 ``get_player_position()``：再开一次地图、
+        读玩家箭头、再关地图，只为核对落点与 ``spawn_xz`` 相差是否超过 3 米。
+        采样只需要"人在那里、画面能截"，这一步纯属浪费（每点 1~3 秒）。
+        路牌式锚点必须走原实现（要站位触发交互），其余照抄传送三步。
+        """
+        try:
+            self.open_region_map(area.id)
+            if point.category == "home_roadsign":
+                self.teleport_to(area.id, point.id)
+                return
+            button = self._select_waypoint(area, point)
+            self.click(button, after_sleep=0.6)
+            self._wait_arrival_hud()
+        except MapUnavailableError:
+            with suppress(MapUnavailableError):
+                self._return_map_hud()
+            raise
 
     def _collect_targets(self) -> list[tuple]:
         """按配置筛选要跑的 (区域, 锚点)，保持地图与锚点的原始顺序。"""

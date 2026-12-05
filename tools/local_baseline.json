@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-05 10:23:48",
+  "generated_at": "2026-12-05 10:53:46",
   "files": {
     "src/char/_roles.py": {
       "sha256": "b40020255b08987ad3a8e550d85b7eac497a466aac05bbf7c0d6987bda168612",
@@ -118,8 +118,8 @@
       "lines": 299
     },
     "src/tasks/onetime/radar_sample_task.py": {
-      "sha256": "fab20797111438b302c8cb9770c8255cadf207e2f79e71564b99ab22175a61b1",
-      "lines": 312
+      "sha256": "dbb51fa8a792f32223745a83fe0d1b44948993668ad7becff00cc7d12e7fd804",
+      "lines": 394
     }
   }
 }
