@@ -90,6 +90,7 @@ class RadarSampleTask(BaseGameTask):
             "截图间隔(秒)": 0.4,
             "传送后等待(秒)": 1.2,
             "再按V关闭雷达": True,
+            "按日期分目录": True,
             "跳过已完成": True,
             "涂黑左下角ID": True,
             "完成后打开目录": False,
@@ -127,6 +128,10 @@ class RadarSampleTask(BaseGameTask):
     # ── 主流程 ─────────────────────────────────────────
     def run(self):
         out_root = Path(str(self.config.get("存档目录") or DEFAULT_OUTPUT))
+        # 按日期分目录：同一天重跑走「跳过已完成」，跨天自动换目录，
+        # 避免昨天跑完的点在新的一天被误判为已完成而全部跳过。
+        if bool(self.config.get("按日期分目录", True)):
+            out_root = out_root / time.strftime("%Y-%m-%d")
         try:
             out_root.mkdir(parents=True, exist_ok=True)
         except OSError as exc:

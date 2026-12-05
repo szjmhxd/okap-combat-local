@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from inspect import isabstract, signature
 from math import inf
 from threading import Lock
@@ -65,13 +65,26 @@ class Combat:
     def __init__(
         self,
         task: BaseGameTask,
-        meta: dict[str, Any],
+        meta: dict[str, Any] | None = None,
         *,
         team_manager: TeamManager | None = None,
         detect_in_combat: Callable[[], bool] | None = None,
     ) -> None:
         self.task = task
         self.team_manager = team_manager if team_manager is not None else default_team_manager
+        # v0.9.0 起官方把入战数据改成「战斗方案」，调用侧统一写成 Combat(task)。
+        # 未显式传 meta 时跟随当前所选方案：默认方案即本仓库的 DefaultScheduler + 全角色，
+        # 与 v0.8.x 里 Combat(task, META) 的行为一致。
+        self._plan_stack = ExitStack()
+        self._use_selected_plan = meta is None
+        if meta is None:
+            try:
+                from src.combat.registry import load_plan, selected_plan
+
+                meta = self._plan_stack.enter_context(load_plan(selected_plan()))
+            except Exception as exc:  # noqa: BLE001 - 方案目录损坏时给出可读提示
+                self._plan_stack.close()
+                raise CombatTeamError(f"加载战斗方案失败。{exc}") from exc
         if not isinstance(meta, dict):
             raise TypeError("Combat metadata must be a dictionary")
         self.meta = meta.copy()
@@ -428,6 +441,8 @@ class Combat:
         self.state.skip_combat_check = False
         self.state.end_reason = reason
         self.state.clear_hud()
+        # 释放所选方案的上下文（自定义方案的延迟导入靠它维持）。
+        self._plan_stack.close()
         # 脱战恢复自动疾跑。
         set_combat_active(False)
         if isinstance(scene := self.task.scene, CombatScene):

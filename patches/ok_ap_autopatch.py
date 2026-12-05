@@ -39,7 +39,7 @@ _LOG_NAME = "ok-ap-autopatch.log"
 #     _has_health_gradient + 短横核），已把该修复手工移植进 payload 的同名文件，
 #     其余本地扩展（破盾提示识别等）保持不变；
 #   - route/* 与 commission/kibo_hunt 官方改动不影响本地覆盖文件。
-_RESTORE_BASELINE = {"v0.7.0", "v0.8.0", "v0.8.1"}
+_RESTORE_BASELINE = {"v0.7.0", "v0.8.0", "v0.8.1", "v0.9.0"}
 
 # 需要还原的文件（相对 working/）。活动/录制/闪白三个本地新增模块被
 # combat.py 与 default_scheduler.py 硬引用，缺一个就 ImportError，必须一起还原。
