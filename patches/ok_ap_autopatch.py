@@ -77,6 +77,8 @@ _RESTORE_FILES = [
     os.path.join("src", "image", "attack_flash.py"),
     # 私有工具：雷达采样（逐锚点传送 + 按 V 截图）。官方无此文件，属新增而非覆盖。
     os.path.join("src", "tasks", "onetime", "radar_sample_task.py"),
+    # 私有工具：雷达狩猎（逐点扫描 + 命中即暂停通知）。
+    os.path.join("src", "tasks", "onetime", "radar_hunt_task.py"),
 ]
 
 
@@ -319,6 +321,12 @@ _P_TASK_OLD = '''        ["src.tasks.onetime.run_route_task", "RunRouteTask"],''
 _P_TASK_NEW = '''        ["src.tasks.onetime.run_route_task", "RunRouteTask"],
         ["src.tasks.onetime.radar_sample_task", "RadarSampleTask"],'''
 
+# 猎取任务排在采样之后注册：old 依赖上面那条已经把 sample 写进去。
+_P_HUNT_OLD = '''        ["src.tasks.onetime.radar_sample_task", "RadarSampleTask"],'''
+
+_P_HUNT_NEW = '''        ["src.tasks.onetime.radar_sample_task", "RadarSampleTask"],
+        ["src.tasks.onetime.radar_hunt_task", "RadarHuntTask"],'''
+
 _PATCHES = [
     (
         "any() TypeError",
@@ -361,6 +369,13 @@ _PATCHES = [
         "RadarSampleTask",
         _P_TASK_OLD,
         _P_TASK_NEW,
+    ),
+    (
+        "register radar hunt task",
+        os.path.join("src", "config.py"),
+        "RadarHuntTask",
+        _P_HUNT_OLD,
+        _P_HUNT_NEW,
     ),
 ]
 

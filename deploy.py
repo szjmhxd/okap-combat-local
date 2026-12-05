@@ -54,6 +54,8 @@ FILES = [
     "src/image/attack_flash.py",
     # 私有工具：雷达采样（逐锚点传送 + 按 V 截图）
     "src/tasks/onetime/radar_sample_task.py",
+    # 私有工具：雷达狩猎（逐点扫描 + 命中即暂停通知）
+    "src/tasks/onetime/radar_hunt_task.py",
 ]
 
 
