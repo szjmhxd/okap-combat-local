@@ -8,6 +8,46 @@
 
 ---
 
+## 2026-12-06 · 兼容官方 v0.9.1 / v0.9.2（闸门拦了两版，战斗层一度全是官方版）
+
+**经过**：v0.9.1 于 12-05 22:32、v0.9.2 于 12-06 11:36 自动更新。两版都不在
+`_RESTORE_BASELINE` 里，闸门按设计拒绝还原，`working/src/` 从 12-05 22:38 起
+一直是官方战斗层（base_char 256 / combat 477 / combat_hud 178 / default_scheduler 78），
+期间跑的委托、战斗全部用的是官方逻辑。**用户配置没丢**：`configs/*.json`、
+`user_data/char`（8 张角色截图 + bindings.json）、`user_data/route`（2 条路线）
+mtime 都在 12-04 之前，官方只往配置里新增了字段（自动冲刺切人延迟、路线队列）。
+
+**关键坑（差点导入即崩）**：官方 v0.9.2 给 `src/image/combat_hud.py` 加了两个函数，
+调用方却是我们**不覆盖**的官方模块：
+
+| 新符号 | 调用方（官方，保持官方版） |
+|---|---|
+| `on_foot_attack_visible` | `src/route/navigation.py:21,357` |
+| `boss_health_width` | `src/route/shiny_scheduler.py:5,35` |
+
+直接还原旧的 299 行 `combat_hud.py` → 这两个模块 `ImportError`，启动即崩。
+所以先补函数再放行版本。
+
+**改动**：
+- `src/image/combat_hud.py` 299 → 338 行：补 `on_foot_attack_visible`；把血条识别
+  抽成 `_boss_bar()`，新增 `boss_health_width()`；`read_boss_state` 改用它，
+  保留本地语义（帧无效时清空 `_shield_recent`、血条失配时仍跑 F 提示检测）。
+- `src/combat/combat.py` 649 → 654 行：`validate_team` 开头补官方 v0.9.1 的
+  「三名角色均为默认则中断」校验。
+- `patches/ok_ap_autopatch.py`：`_RESTORE_BASELINE` 加 `v0.9.1`、`v0.9.2`。
+- `tools/local_baseline.json`：`--write` 刷新。
+
+**验证**：`deploy.py` 写入 31 文件 → 手动跑 `install()` 还原 24 文件、二次幂等（0）；
+`check_state.py` 30/30 一致；`python.exe -m unittest` 7 passed；
+冒烟 import `route.navigation` / `route.shiny_scheduler` / `combat.registry` /
+`combat.meta` / 三个 gui / 两个雷达任务 全部 ok。
+
+**注意**：官方 v0.9.0→v0.9.2 对覆盖面只动了 `combat.py`（+6）和 `combat_hud.py`（+32），
+`src/char/*` 零改动；`claim_daily_task` / `run_route_task` / `route/*` 的改动不在覆盖范围。
+下次官方发版仍需先 `git diff` 这两个文件再放行。
+
+---
+
 ## 2026-12-05 · 修「雷达狩猎」两个致命 bug（一张截图都没写出去）
 
 **现象**：`samples/radar_hunt/` 下 4 个运行目录全是空的，日志里每个点都是

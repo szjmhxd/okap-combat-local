@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-05 10:53:46",
+  "generated_at": "2026-12-06 11:42:07",
   "files": {
     "src/char/_roles.py": {
       "sha256": "b40020255b08987ad3a8e550d85b7eac497a466aac05bbf7c0d6987bda168612",
@@ -94,8 +94,8 @@
       "lines": 21
     },
     "src/combat/combat.py": {
-      "sha256": "5ea78609e2f6a6004b6bf392248ed41ce437600d462053be5706929e4d5e9831",
-      "lines": 649
+      "sha256": "01d1cf170d9cabf316d043add8e3f2e27f49ad117e1b6198cc8d0d703457cd8b",
+      "lines": 654
     },
     "src/combat/combat_state.py": {
       "sha256": "afdf7deca3057d9ce5332cbbc2526c333e2e23a29ef48b5a0488026b52d59e14",
@@ -114,8 +114,12 @@
       "lines": 242
     },
     "src/image/combat_hud.py": {
-      "sha256": "e6e250354d27562228a3cc71fde986dd093f489644482fa6608c2c13159b8ab3",
-      "lines": 299
+      "sha256": "bb50b94c68883e0fd8909b17ef6dad7770710e951dbef8948d196c65f7915b0e",
+      "lines": 338
+    },
+    "src/tasks/onetime/radar_hunt_task.py": {
+      "sha256": "e882411a64e47c2ca90edbee5748500c60bc944d175524c2b7b16b207fff8735",
+      "lines": 540
     },
     "src/tasks/onetime/radar_sample_task.py": {
       "sha256": "dbb51fa8a792f32223745a83fe0d1b44948993668ad7becff00cc7d12e7fd804",

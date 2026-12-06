@@ -39,7 +39,18 @@ _LOG_NAME = "ok-ap-autopatch.log"
 #     _has_health_gradient + 短横核），已把该修复手工移植进 payload 的同名文件，
 #     其余本地扩展（破盾提示识别等）保持不变；
 #   - route/* 与 commission/kibo_hunt 官方改动不影响本地覆盖文件。
-_RESTORE_BASELINE = {"v0.7.0", "v0.8.0", "v0.8.1", "v0.9.0"}
+# v0.9.0 核对记录（2026-12-05）：创意工坊 + 战斗方案（registry/meta）落地，官方未改
+#   base_char.py / combat_hud.py；combat.py 只改了方案加载机制（Combat(task, META)
+#   → Combat(task)），已改成 meta 可选参数兼容两种调用。
+#
+# v0.9.2 核对记录（2026-12-06）：
+#   - src/combat/combat.py：官方新增「三名角色均为默认则中断」校验（validate_team 首段），
+#     已手工移植进 payload 的同名方法；
+#   - src/image/combat_hud.py：官方新增 on_foot_attack_visible（navigation.py 用）与
+#     _boss_bar / boss_health_width（shiny_scheduler.py 用）。这两个符号被我们**不覆盖**
+#     的官方模块 import，缺一个就 ImportError，已补进 payload；
+#   - src/char/* 官方零改动；claim_daily_task / run_route_task / route/* 的改动不在覆盖范围。
+_RESTORE_BASELINE = {"v0.7.0", "v0.8.0", "v0.8.1", "v0.9.0", "v0.9.1", "v0.9.2"}
 
 # 需要还原的文件（相对 working/）。活动/录制/闪白三个本地新增模块被
 # combat.py 与 default_scheduler.py 硬引用，缺一个就 ImportError，必须一起还原。

@@ -93,6 +93,21 @@ def battle_visible(frame):
     return valid_frame(frame) and (_has_challenge_timer(frame) or _has_enemy_bar(frame))
 
 
+def on_foot_attack_visible(frame):
+    """步行普攻下方的鼠标图标。左键和底部为白色，右键为蓝色。
+
+    官方 v0.9.2 新增：src/route/navigation.py 用它判断「步行 + 已进战斗」，
+    本地层必须同步实现，否则导航模块 import 失败。
+    """
+    if not valid_frame(frame):
+        return False
+    icon = hud_crop(frame, 1444, 1035, 1458, 1050)
+    white = icon.min(axis=2)
+    blue, green, red = icon[2:7, 8:12].mean(axis=(0, 1))
+    return bool(white[3:10, 2:5].mean() > 185 and white[10:13, 3:11].mean() > 185
+                and blue > 175 and blue - red > 45 and green > red + 20)
+
+
 @dataclass(frozen=True)
 class BossState:
     fury: bool = False
@@ -211,10 +226,10 @@ def _snap_prompt(frame, tag: str):
         _logger.info(f"snap shield prompt failed: {exc}")
 
 
-def read_boss_state(frame) -> BossState:
+def _boss_bar(frame):
+    """首领血条区域；外框亮线与填充色都不满足时返回 None（被遮挡 / 不是首领）。"""
     if not valid_frame(frame):
-        _shield_recent.clear()
-        return BossState()
+        return None
     bar = hud_crop(frame, 655, 75, 1265, 150)
     # 血条外框的上下亮线横贯画面，残血、扣血白条和背后的火焰都不改变它们的位置。
     gray = cv2.cvtColor(bar, cv2.COLOR_BGR2GRAY).astype(np.int16)
@@ -223,6 +238,30 @@ def read_boss_state(frame) -> BossState:
     b, g, r = bar[22, :60].astype(np.int16).T
     red_fill = np.mean((r > 180) & (r - g > 80) & (r - b > 90)) > .70
     if np.mean(top > 10) < .42 or (np.mean(bottom > 12) < .64 and not red_fill):
+        return None
+    return bar
+
+
+def boss_health_width(frame):
+    """首领血条中仍为红色的宽度（逻辑像素），遮挡或无法辨认时返回 None。
+
+    官方 v0.9.2 新增：src/route/shiny_scheduler.py 用它判断首领是否已残血，
+    本地层必须同步实现，否则路线模块 import 失败。
+    """
+    bar = _boss_bar(frame)
+    if bar is None:
+        return None
+    b, g, r = cv2.split(bar[20:26].astype(np.int16))
+    filled = (r > 180) & (r - g > 80) & (r - b > 90)
+    return int(np.count_nonzero(filled.mean(axis=0) > .5)) or None
+
+
+def read_boss_state(frame) -> BossState:
+    if not valid_frame(frame):
+        _shield_recent.clear()
+        return BossState()
+    bar = _boss_bar(frame)
+    if bar is None:
         # 血条没识别到不等于没有破盾提示：委托小怪和不同 Boss 的血条样式可能不同。
         # 提示判据只看键帽里的 F，与血条无关，这里直接检测，避免因血条失配而漏按 F。
         return BossState(can_break_shield=_shield_prompt(frame))
