@@ -343,11 +343,13 @@ class DefaultScheduler(BaseScheduler):
         辅助位和破盾手只在各自窗口内主动申请上场（返回 HIGH），其余时间返回 NO，
         所以候选为空就是「谁都没技能」——这时交回站场角色，避免他俩在场上空挥。
         同优先级里先挑「切过去能触发入场协技」的：夏儿踏步、阿比咆哮都挂在切入上。
+        未绑定（``BaseChar``，头像没识别出来）的槽位不参与候选：它恒返回 NORMAL，
+        两边互相候选就成了每 0.6s 切一次的死循环，人站着不动。
         """
         candidates = []
         frame = self.combat.task.frame
         for char in self.combat.chars:
-            if char is current:
+            if char is current or char.is_unknown:
                 continue
             priority = char.get_switch_priority(current_char=current)
             if priority > SwitchPriority.NO:
@@ -358,6 +360,6 @@ class DefaultScheduler(BaseScheduler):
         if candidates:
             return min(candidates, key=lambda candidate: candidate[0])[1]
         holder = self.field_holder()
-        if holder is not None and holder is not current:
+        if holder is not None and holder is not current and not holder.is_unknown:
             return holder
         return None

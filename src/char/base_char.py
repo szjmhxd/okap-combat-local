@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from ok import Logger
 
+from src.char import BASE_CHAR_NAME
 from src.image.combat_hud import assist_ready as assist_hud_ready
 from src.image.combat_hud import skill_ready
 
@@ -130,6 +131,15 @@ class BaseChar:
     def name(self) -> str:
         return self.__class__.__name__
 
+    @property
+    def is_unknown(self) -> bool:
+        """槽位头像没绑到任何专属角色。
+
+        这种站位没有任何技能数据（``SKILL_CD`` 为空、专属打法是基类的三连），
+        读技能图标也只是空转，所以只能平 A 撑场，并且不该被调度器当成切人目标。
+        """
+        return self.char_name == BASE_CHAR_NAME
+
     def __repr__(self) -> str:
         return self.name
 
@@ -151,6 +161,11 @@ class BaseChar:
 
     def do_perform(self) -> None:
         """用完本轮可用的技能后交回调度器。"""
+        if self.is_unknown:
+            # 未绑定角色的技能图标读不准，cast_rotation 只会空转；至少把平 A 打出去，
+            # 别让整队站着等调度器反复切人（实测会退化成两人无限互切）。
+            self.tap_attack()
+            return
         self.cast_rotation()
 
     def action_frames(self, time_out: float, *, require_hud: bool = True):

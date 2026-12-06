@@ -8,6 +8,44 @@
 
 ---
 
+## 2026-12-06 · 修「入战头像读成默认 → 一直切人原地不动」
+
+**现象**：13:52 之后日志全是
+`scheduler switch: BaseChar -> BaseChar at t=8.11s/8.69s/9.30s...`，每隔 0.6s
+换一次人，场上没有任何 `tap_attack` / `skill` 输出，人站着不动。
+
+**根因链**：
+1. 13:52:38 `failed switch chars Abby -> Shalle`（换场景后游戏 5s 内吞按键）→
+   `switch_to` 超时直接 `raise_not_in_combat` → 整场战斗作废重来。
+2. 重入战那一帧正落在切人/加载过渡上，队伍栏边框还在、头像半透明，第 2/3 槽位
+   匹配不到模板 → 降级成 `BaseChar`（`info_set Chars 夏儿, 默认, 默认`）。
+3. `BaseChar.get_switch_priority` 恒返回 `NORMAL`，两个这样的槽位互相当候选，
+   调度器每 0.6s（`switch_cd`）切一次，且 `BaseChar` 没有技能数据、读不到图标，
+   `cast_rotation` 全是空转 —— 于是「一直切人、不攻击」。
+
+**改动**：
+- `src/combat/combat.py`
+  - `load_chars` 改走新的 `read_team()`：读到「默认」槽位时最多重取
+    `TEAM_READ_WINDOW=1.2s`（每 0.12s 一帧），取相似度最好的一帧；过渡帧触发的
+    `CombatTeamError`（含官方「三名均为默认」校验）等下一帧再看，真缺人仍照抛。
+  - 新增 `recall_team()`：仍读不全时，用 300s 内上一场**读全过**的队伍名回填
+    （方案点名角色 `char_overrides` 时不做回填，保持严格报错）。
+  - `switch_to` 超时不再立刻脱战：连续 `SWITCH_TIMEOUT_LIMIT=3` 次才抛，
+    单次只 warning 并留在当前角色继续输出（换场景/加载吞键很常见）。
+- `src/char/base_char.py`：新增 `is_unknown`（`char_name == BaseChar`）；
+  `do_perform` 对未绑定槽位直接 `tap_attack()`，不再空转三连。
+- `src/combat/default_scheduler.py`：`choose_switch_target` 过滤 `is_unknown`
+  的槽位，站场兜底也不再指向未绑定槽位。
+
+**验证**：`py_compile`；unittest 7/7；`default_scheduler` stub 验证
+（当前=未知 → 切回夏儿；当前=夏儿 → 不切）；`recall_team` stub 验证
+（`BaseChar,BaseChar` → `Anais,Abby`）；`deploy.py` → `restore` 后 working 与
+payload 一致。
+
+**注意**：需完全退出并重启 ok-ap 才生效。
+
+---
+
 ## 2026-12-06 · 修「雷达狩猎」跑完后再运行一直「排队中」
 
 **现象**：命中精灵自动结束、或全跑完正常结束后，点停止再点运行，状态一直挂

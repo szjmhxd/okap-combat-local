@@ -113,6 +113,9 @@ class Combat:
         self.switch_key_interval = 0.1
         self.switch_poll_interval = 0.1
         self.switch_cd = 1.0
+        # 连续这么多次切人超时才判定脱战；单次超时留在当前角色继续输出。
+        self.SWITCH_TIMEOUT_LIMIT = 3
+        self._switch_timeouts = 0
         self.wait_combat_interval = 0.02
         # 视野内没有敌人时转动视角搜索。累计转满 rotate_search_limit 度仍看不到
         # 敌方血条就停止转动；副本是否结束由游戏自己判定（怪物清空后自动结算），
@@ -130,6 +133,9 @@ class Combat:
         self.search_exhausted = False
         # 连招锁：E 后整套连招执行期间不接受切人，只有破盾（帧抢占）能打断。
         self._combo_depth = 0
+        # 入战读队伍：过渡帧会把头像读成「默认」，多取几帧；仍读不全就沿用上一场。
+        self._team_names: tuple[str, ...] = ()
+        self._team_confirmed_at = -inf
 
     def _resolve_chars(self, chars: tuple[type[BaseChar] | None, ...]) -> Mapping[str, type[BaseChar]]:
         if len(chars) != SLOT_COUNT:
@@ -334,13 +340,20 @@ class Combat:
         if not in_team or not 0 <= index < count <= SLOT_COUNT:
             return False
         previous = self.chars
-        chars = self.team_manager.instantiate(self, frame, count, previous)
+        chars = self.read_team(count, previous)
+        if chars is None:
+            return False
         now = self.task.active_time()
         self._last_enemy_seen = now
         self._searched_degrees = 0.0
         self._last_rotate = -inf
         self.search_exhausted = False
         self.chars = chars
+        self._switch_timeouts = 0
+        if all(char.char_name != BASE_CHAR_NAME for char in chars):
+            # 只记住真正读全的队伍：后面某场入战读成「默认」时，用它兜住。
+            self._team_names = tuple(char.char_name for char in chars)
+            self._team_confirmed_at = now
         self.state.reset_team(count)
         self.state.end_reason = ""
         self.state.started_at = now
@@ -354,6 +367,75 @@ class Combat:
             for char in chars:
                 self.task.log_info(f"loaded char[{char.index}]={char.char_name} conf={char.confidence:.2f}")
         return True
+
+    # 入战第一帧常常落在切人动画、黑屏过渡或首领演出上：队伍栏边框还在，
+    # 头像却是半透明的，三个槽位会读成「默认」。连读几帧取最好的一次。
+    TEAM_READ_RETRY = 0.12
+    TEAM_READ_WINDOW = 1.2
+    # 读不全时沿用上一场已确认的队伍，但只认这么久以内的（换配队后别认错人）。
+    TEAM_RECALL_WINDOW = 300.0
+
+    def read_team(self, count: int, previous: list[BaseChar]) -> list[BaseChar] | None:
+        """把入战的三个槽位读稳，读不全时回退到上一场已确认的角色名。
+
+        识别失败降级成 ``BaseChar`` 的后果很重：它没有技能数据、恒返回 NORMAL
+        优先级，调度器会在两个这样的槽位之间每 0.6 秒互切一次，看起来就是
+        「一直切人、原地不动」。所以宁可多等几帧，也不接受半成品队伍。
+        """
+        deadline = self.task.active_time() + self.TEAM_READ_WINDOW
+        best: list[BaseChar] | None = None
+        best_score = -1.0
+        last_error: CombatTeamError | None = None
+        while True:
+            frame = self.task.frame
+            in_team, index, now_count = self.team_manager.team_state(frame)
+            if in_team and now_count == count and 0 <= index < count:
+                try:
+                    chars = self.team_manager.instantiate(self, frame, count, previous)
+                except CombatTeamError as exc:
+                    # 过渡帧里「三名角色全是默认」也会触发校验，等下一帧再看。
+                    # 真缺角色的话重试到超时后照样抛出去，语义不变。
+                    last_error, chars = exc, None
+                if chars is not None:
+                    recognized = sum(char.confidence for char in chars)
+                    complete = all(char.char_name != BASE_CHAR_NAME for char in chars)
+                    score = recognized + (1.0 if complete else 0.0)
+                    if score > best_score:
+                        best, best_score = chars, score
+                    if complete:
+                        break
+            if self.task.active_time() >= deadline:
+                break
+            self.task.sleep(self.TEAM_READ_RETRY, check_combat=False)
+        if best is None:
+            if last_error is not None:
+                raise last_error
+            return None
+        return self.recall_team(best, previous)
+
+    def recall_team(self, chars: list[BaseChar], previous: list[BaseChar]) -> list[BaseChar]:
+        """把读成「默认」的槽位换回上一场确认过的角色，避免整场带着空壳打。"""
+        if self.char_overrides:
+            # 方案点名了角色：缺人必须照原逻辑报错，别用上一场顶替。
+            return chars
+        names = self._team_names
+        if (len(names) != len(chars)
+                or self.task.active_time() - self._team_confirmed_at > self.TEAM_RECALL_WINDOW):
+            return chars
+        factory = self.team_manager.factory
+        recalled = list(chars)
+        applied = []
+        for i, char in enumerate(chars):
+            name = names[i]
+            if char.char_name != BASE_CHAR_NAME or name == BASE_CHAR_NAME or factory.get_spec(name) is None:
+                continue
+            recalled[i] = factory.create(self, i, name, char.confidence or 0.5,
+                                         previous[i] if i < len(previous) else None)
+            applied.append(f"slot{i}={name}")
+        if applied:
+            self.task.log_info(f"team recall: {', '.join(applied)} (portrait unreadable this frame)")
+        return recalled
+
 
     def get_current_char(self) -> BaseChar | None:
         index = self.state.current_index
@@ -541,6 +623,7 @@ class Combat:
                 self.check_combat()
                 continue
             if observed is target:
+                self._switch_timeouts = 0
                 if post_action is not None:
                     post_action(target)
                 return target
@@ -554,6 +637,15 @@ class Combat:
             if last_send < 0 or now - last_send >= self.switch_key_interval:
                 self.send_switch_char_key(target)
                 last_send = now
+        # 一次超时多半是游戏正在过场/加载，按键被吞掉（实测换场景后 5s 内 HUD
+        # 一直停在旧角色）。直接把整场战斗作废重来代价更大——重入战又容易读到
+        # 半透明的队伍栏。连着几次都切不过去才算真的脱战。
+        self._switch_timeouts += 1
+        if self._switch_timeouts < self.SWITCH_TIMEOUT_LIMIT:
+            self.task.log_warning(
+                f"switch chars timeout #{self._switch_timeouts}: {current} -> {target} "
+                f"({self.switch_char_time_out:.1f}s), staying on current")
+            return self.get_current_char() or target
         self.raise_not_in_combat(f"failed switch chars {current} -> {target}", error_type=SwitchTimeoutException)
 
     def wait_combat(self, time_out: float = 10.0, raise_if_not_found: bool = True) -> bool:
