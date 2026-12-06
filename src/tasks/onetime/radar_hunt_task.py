@@ -27,7 +27,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from ok.task.exceptions import FinishedException, TaskDisabledException
+from ok.task.exceptions import TaskDisabledException
 
 from src.core.base_mixin.map_mixin import MapUnavailableError
 from src.data.game_map import map_catalog
@@ -49,6 +49,19 @@ except Exception:  # noqa: BLE001
 
 DEFAULT_ROOT = r"C:/Game-OneDragon/okap-combat-local/samples/radar_hunt"
 DEFAULT_TPL = r"C:/Game-OneDragon/okap-combat-local/tools/templates"
+
+
+class _HuntStop(Exception):
+    """本次任务正常收尾（命中即停），用来跳出扫描循环。
+
+    **不要用 FinishedException 代替它**：框架的 ``TaskExecutor.execute()`` 对
+    FinishedException 是 ``break`` 出主循环再 ``destroy()``，执行器线程随之结束；
+    而 ``start()`` 只在 ``thread is None`` 时才重新建线程，所以线程死了不会复活。
+    结果是任务 enabled=True 但没人消费，界面一直显示"排队中"，点停止再运行也无效，
+    只有重启 ok-ap 才能恢复。正常 ``return`` 走的是 ``task.disable()`` +
+    ``task_done`` 那条路，线程活着，可以反复运行。
+    """
+
 
 WORK_WIDTH = 1920
 # 截图统一缩到 1920 宽后，实测真标记宽度稳定在 40px（模板宽 80px），
@@ -144,28 +157,37 @@ class RadarHuntTask(RadarSampleTask):
         self.info_set("进度", f"0/{len(targets)} 个大地图")
 
         incomplete: list[str] = []
-        for area_index, (area, points) in enumerate(targets, 1):
-            self.info_set("当前大地图", area.name)
-            shot_ok, shot_fail = self._scan_area(area, points, run_dir, state, state_path)
-            self.info_set("进度", f"{area_index}/{len(targets)} 个大地图")
+        try:
+            for area_index, (area, points) in enumerate(targets, 1):
+                self.info_set("当前大地图", area.name)
+                shot_ok, shot_fail = self._scan_area(area, points, run_dir, state, state_path)
+                self.info_set("进度", f"{area_index}/{len(targets)} 个大地图")
 
-            if shot_fail:
-                incomplete.append(area.name)
-                self.log_warning(
-                    f"{area.name}：{shot_fail} 个点截图失败，未记为已清空（下次启动会重跑这个大地图）。",
-                    notify=True,
-                )
-                continue
-            if shot_ok == 0:
-                incomplete.append(area.name)
-                self.log_warning(f"{area.name}：没有一个点成功截图（多半是传送全失败），未记为已清空。")
-                continue
+                if shot_fail:
+                    incomplete.append(area.name)
+                    self.log_warning(
+                        f"{area.name}：{shot_fail} 个点截图失败，未记为已清空（下次启动会重跑这个大地图）。",
+                        notify=True,
+                    )
+                    continue
+                if shot_ok == 0:
+                    incomplete.append(area.name)
+                    self.log_warning(f"{area.name}：没有一个点成功截图（多半是传送全失败），未记为已清空。")
+                    continue
 
-            state.setdefault("clean_areas", [])
-            if area.name not in state["clean_areas"]:
-                state["clean_areas"].append(area.name)
-            self._save_state(state_path, state)
-            self.log_info(f"{area.name}：{shot_ok} 个点全部无标记，记为已清空。")
+                state.setdefault("clean_areas", [])
+                if area.name not in state["clean_areas"]:
+                    state["clean_areas"].append(area.name)
+                self._save_state(state_path, state)
+                self.log_info(f"{area.name}：{shot_ok} 个点全部无标记，记为已清空。")
+        except _HuntStop:
+            self.info_set("结果", "命中已暂停")
+            self.log_info(
+                "本轮因命中特殊精灵结束，游戏已按 ESC 暂停。"
+                "抓完后直接再运行本任务即可从该大地图续跑。",
+                notify=True,
+            )
+            return
 
         if incomplete:
             state["done"] = False
@@ -181,7 +203,7 @@ class RadarHuntTask(RadarSampleTask):
         self._finish_all(state_path, state)
 
     def _scan_area(self, area, points, run_dir, state, state_path) -> tuple[int, int]:
-        """扫完一个大地图的所有点。有命中会抛 FinishedException，不会返回。
+        """扫完一个大地图的所有点。有命中会抛 _HuntStop，不会返回。
 
         返回 (成功判定的点数, 截图失败数)。截图失败绝不能被当成"无标记"，
         否则一张图都没写出去也会把整个大地图记成"已清空"。
@@ -195,7 +217,7 @@ class RadarHuntTask(RadarSampleTask):
 
             try:
                 self._teleport_with_retry(area, point)
-            except (TaskDisabledException, FinishedException):
+            except (TaskDisabledException, _HuntStop):
                 raise
             except Exception as exc:  # noqa: BLE001 - 单点传送失败不影响整轮
                 self.log_warning(f"[{index}/{total}] 传送失败：{area.name}/{point.name} - {type(exc).__name__}: {exc}")
@@ -203,7 +225,7 @@ class RadarHuntTask(RadarSampleTask):
 
             try:
                 frame, delay, shot = self._grab(area_dir, stem)
-            except (TaskDisabledException, FinishedException):
+            except (TaskDisabledException, _HuntStop):
                 raise
             except Exception as exc:  # noqa: BLE001
                 shot_fail += 1
@@ -220,7 +242,7 @@ class RadarHuntTask(RadarSampleTask):
 
             if hits:
                 self._on_hit(area, point, frame, hits, shot, state, state_path)
-                raise FinishedException  # 已暂停+通知，结束任务
+                raise _HuntStop  # 已暂停+通知，这次任务到此为止
 
             for extra in range(1, max(1, _as_int(self.config.get("每点截图数"), 2))):
                 # 备用帧：只为了事后复核，不参与判定（同一个点再判一次意义不大）。
@@ -275,7 +297,7 @@ class RadarHuntTask(RadarSampleTask):
                 self._teleport_fast(area, point)
                 self.sleep(wait)
                 return
-            except (TaskDisabledException, FinishedException):
+            except (TaskDisabledException, _HuntStop):
                 raise
             except MapUnavailableError as exc:
                 last = exc

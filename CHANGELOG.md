@@ -8,6 +8,34 @@
 
 ---
 
+## 2026-12-06 · 修「雷达狩猎」跑完后再运行一直「排队中」
+
+**现象**：命中精灵自动结束、或全跑完正常结束后，点停止再点运行，状态一直挂
+「排队中」，不执行也不报错，只有重启 ok-ap 才恢复。
+
+**根因**：`_scan_area()` 命中后 `raise FinishedException`。框架
+`ok/task/TaskExecutor.py` 的 `execute()` 对它只会 `break` 出主循环再
+`destroy()`（12:50:52 日志：`FinishedException, breaking` → `Executor destroy`），
+而 `destroy()` 会清空 `onetime_tasks`、执行器线程随之结束；重建只在 `start()` 里
+`if self.thread is None` 时才发生 —— 线程对象还在但线程已死，后续运行只会
+`enqueue` 一个永远没人消费的任务，界面就是「排队中」。此外该分支不调
+`task.disable()`，`enabled` 一直为 True，所以状态胶囊显示排队而不是空闲。
+
+**改动**：`src/tasks/onetime/radar_hunt_task.py`
+- 新增内部异常 `_HuntStop`，命中后抛它；`run()` 捕获后正常 `return`，走框架
+  `task.disable()` + `task_done` 的正常收尾路径，执行器线程存活，可反复运行。
+- 三处 `except (TaskDisabledException, FinishedException): raise` 改为
+  `(TaskDisabledException, _HuntStop)`，避免新异常被 `except Exception` 吞掉当成单点失败。
+- 移除 `FinishedException` 的 import。
+
+**验证**：`py_compile` + ok-ap 解释器内导入 `RadarHuntTask`/`_HuntStop` 正常；
+`deploy.py` → `restore: 1`、`apply: 0`（幂等）。
+
+**注意**：修复需重启 ok-ap 才生效（旧模块已在进程里）。
+
+---
+
+
 ## 2026-12-06 · 兼容官方 v0.9.1 / v0.9.2（闸门拦了两版，战斗层一度全是官方版）
 
 **经过**：v0.9.1 于 12-05 22:32、v0.9.2 于 12-06 11:36 自动更新。两版都不在
