@@ -11,9 +11,10 @@
   5. C:/Game-OneDragon/ok-ap/data/apps/ok-ap（旧位置，兜底）
 也可直接传参覆盖：python deploy.py <ok-ap 应用目录>
 做的事：
-  1. 仓库 src/ 下的 11 个文件 -> python/Lib/site-packages/ok_ap_restore_payload/src/
+  1. 仓库 src/ 下的文件 -> python/Lib/site-packages/ok_ap_restore_payload/src/
   2. patches/ok_ap_autopatch.py -> python/Lib/site-packages/ok_ap_autopatch.py
   3. patches/sitecustomize.py -> python/Lib/site-packages/sitecustomize.py
+  4. ASSET_DIRS 里的模板/资源 -> working/assets/<同名目录>/
 被覆盖的旧文件会先存 .bak-<时间戳>。
 
 部署完成后，每次 ok-ap 启动时 payload 会自动写回 working/src（版本命中基线时）。
@@ -73,6 +74,15 @@ FILES = [
     "src/tasks/onetime/radar_sample_task.py",
     # 私有工具：雷达狩猎（逐点扫描 + 命中即暂停通知）
     "src/tasks/onetime/radar_hunt_task.py",
+    # 私有玩法：奇波好伙伴（连连看）检测 / 求解 / 自动消除
+    "src/image/kibo_pair_detector.py",
+    "src/image/kibo_pair_solver.py",
+    "src/tasks/trigger/auto_kibo_pair_task.py",
+]
+
+# 需要随代码一起铺到 working/ 的资源目录（模板图等，不在 payload 还原范围内）
+ASSET_DIRS = [
+    "assets/kibo_pair",
 ]
 
 
@@ -97,6 +107,22 @@ def main():
         shutil.copyfile(src, dst)
         n += 1
     print(f"[OK] payload 写入 {n} 个文件 -> {payload}")
+
+    working = os.path.join(app, "working")
+    for rel in ASSET_DIRS:
+        src_dir = os.path.join(HERE, rel.replace("/", os.sep))
+        if not os.path.isdir(src_dir):
+            print(f"[SKIP] 仓库缺少资源目录 {rel}")
+            continue
+        dst_dir = os.path.join(working, rel.replace("/", os.sep))
+        os.makedirs(dst_dir, exist_ok=True)
+        copied = 0
+        for name in os.listdir(src_dir):
+            if not name.lower().endswith((".png", ".json")):
+                continue
+            shutil.copyfile(os.path.join(src_dir, name), os.path.join(dst_dir, name))
+            copied += 1
+        print(f"[OK] 资源 {copied} 个 -> {dst_dir}")
 
     for name in ("ok_ap_autopatch.py", "sitecustomize.py"):
         src = os.path.join(HERE, "patches", name)

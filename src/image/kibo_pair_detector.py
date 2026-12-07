@@ -1,0 +1,478 @@
+"""奇波好伙伴（连连看）视觉观测：定位牌阵 + 图案分类。
+
+设计要点
+--------
+* **网格钉在底板（木色面板）上，不钉在牌上**。底板位置固定、轮廓极大、
+  颜色鲜明；格距与首格位置用实测比例从底板尺寸推出来。
+  这样即使盘面只剩 1 张牌、或者盘外有别的白色 UI（计时条、气泡），
+  格点也不会漂：第一次去按「牌的包围盒」拟合时，牌越少越容易把步距算成
+  2 倍、把原点算到半格上，结果就是「中间那张牌永远进不了 cells」。
+* **格位编号绝对且稳定**：(列, 行) 只在底板坐标系里算，跨帧不变，
+  任务层的「点完复核 / 拉黑某一对」才有意义。
+* **图案用模板匹配**：`assets/kibo_pair/type_XX.png` 是对比度拉高后的灰度小图。
+  同一图案可能被拆成两张模板（截图噪点导致），载入时按模板间相似度合并，
+  否则同一图案会拿到两个不同的 label，永远配不上对。
+* **不给输入**：本模块只读画面，点击由任务层负责。
+"""
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+ASSETS = Path(__file__).resolve().parents[2] / "assets" / "kibo_pair"
+
+# 模板统一边长；与 tools/make_kibo_templates.py 保持一致
+TEMPLATE_SIZE = 48
+# 图标裁剪边长 / 格距：模板与运行时共用同一比例（44 / 78.5）
+ICON_RATIO = 0.56
+# 匹配时允许的平移像素（裁剪面比模板大 2*SEARCH）
+# 2 足够吸收不同关卡间 1~2px 的格点漂移，再大就削弱相似图案的区分度
+SEARCH = 2
+# 卡片边长 / 格距
+CARD_RATIO = 0.90
+# 格内「亮而淡」像素占比达到此值即认为有牌
+# （实测有牌 0.76~0.88，空格最亮也只有 0.07，中间没有模糊地带）
+OCCUPY_RATIO = 0.35
+# 卡片判据用 HSV：亮度高、饱和度低。
+# 不能用「通道差 < 32」——鼠标停在牌上时游戏会把牌底换成淡青色
+# (BGR≈227,252,204，通道差 48)，旧判据直接把这格看成空格，
+# 于是「鼠标挡住的那张牌」永远读不出来。
+CARD_V_MIN = 195
+CARD_S_MAX = 70
+
+# 底板上的网格比例（1920x1079 实测，多个级别的盘面一致）
+# 首列中心 x = 底板左边 + PANEL_X0 * 底板宽；格距 = PANEL_DX * 底板宽（正方形格）
+# 首行中心 y 不用底板顶边算 —— 顶部的计时条会把底板顶边吃掉，
+# 实测同一副盘面顶边能在 129~152 之间跳 23px，按顶边推会把整列格点整体下移 12px。
+# 底边则稳定（三张截图都是 942），所以用「底边 - 8.69 格距」反推首行。
+PANEL_X0 = 0.1226
+PANEL_DX = 0.0838667
+PANEL_BOTTOM = 8.69
+DEFAULT_COLS = 10
+DEFAULT_ROWS = 8
+
+
+def _detail(gray):
+    """去掉低频亮度（底板反光、镜头亮度），只留图案轮廓，抗光照变化。"""
+    gray = gray.astype(np.float32)
+    return np.clip(gray - cv2.GaussianBlur(gray, (0, 0), 2), -40, 40)
+
+
+def _cluster_axis(values, gap):
+    """一维聚类：相邻差值小于 gap 归为同一列/行。"""
+    groups = []
+    for value in sorted(values):
+        if groups and value - groups[-1][-1] < gap:
+            groups[-1].append(value)
+        else:
+            groups.append([value])
+    return [sum(group) / len(group) for group in groups]
+
+
+def _fit_axis(centers, size):
+    """从牌心坐标拟合等距格点，返回 (相位, 步距) 或 None。
+
+    只在一维上找「最小相邻间距」当步距、再用两端校准，
+    相位取所有中心的残差中位数 —— 这样即使最外侧那列刚好是空的，
+    或者盘外有个白块（例如计时条）混进来，也不会把原点推翻半格。
+    """
+    clusters = _cluster_axis(centers, gap=0.5 * size)
+    if len(clusters) < 2:
+        return None
+    diffs = [b - a for a, b in zip(clusters, clusters[1:])]
+    single = [d for d in diffs if 0.6 * size <= d <= 1.6 * size]
+    if not single:
+        return None
+    pitch = sorted(single)[0]
+    span = round((clusters[-1] - clusters[0]) / pitch)
+    if span > 0:
+        pitch = (clusters[-1] - clusters[0]) / span
+    residuals = [v - round(v / pitch) * pitch for v in clusters]
+    phase = sorted(residuals)[len(residuals) // 2]
+    return phase, pitch
+
+
+@dataclass
+class KiboBoard:
+    """一次观测的盘面。坐标全部是帧内像素。"""
+
+    cells: dict = field(default_factory=dict)        # {(col,row): label}
+    boxes: dict = field(default_factory=dict)        # {(col,row): (x,y,w,h)}
+    scores: dict = field(default_factory=dict)       # {(col,row): 相似度}
+    cols: int = 0
+    rows: int = 0
+    origin: tuple = (0.0, 0.0)                      # 首格中心
+    pitch: tuple = (0.0, 0.0)
+    size: tuple = (0, 0)                            # 帧尺寸，用于比例换算
+    panel: tuple = None                             # 底板包围盒 (x,y,w,h)，按牌拟合时为 None
+
+    def cell_box(self, cell):
+        return self.boxes.get(cell)
+
+    @property
+    def count(self):
+        return len(self.cells)
+
+
+class KiboPairDetector:
+    def __init__(self, threshold=0.55, margin=0.04, merge=0.30, min_cards=6,
+                 cols=DEFAULT_COLS, rows=DEFAULT_ROWS):
+        self.threshold = threshold
+        self.margin = margin
+        self.merge = merge
+        self.min_cards = min_cards   # 只在「看不到底板、退回按牌拟合」时用作门槛
+        self.cols = cols
+        self.rows = rows
+        self.templates = []      # [(label, np.ndarray)]
+        self.groups = []         # 合并后的分组，便于日志排查
+        self._load_templates()
+
+    # ── 模板 ────────────────────────────────────────────────
+
+    def _load_templates(self):
+        raw = []
+        for path in sorted(ASSETS.glob("type_*.png")):
+            gray = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+            if gray is None:
+                continue
+            if gray.shape[:2] != (TEMPLATE_SIZE, TEMPLATE_SIZE):
+                gray = cv2.resize(gray, (TEMPLATE_SIZE, TEMPLATE_SIZE), interpolation=cv2.INTER_LANCZOS4)
+            raw.append((path.stem, _detail(gray)))
+        self._merge_templates(raw)
+
+    def _merge_templates(self, raw):
+        """把同一图案的重复模板并成一组：模板之间相似度超阈值即同类。
+
+        分组只决定 label；打分仍然用组内每一张原始模板取最大，
+        均值模板会把像素风的细节糊掉，反而拉低分数。
+        """
+        groups = []
+        for name, detail in raw:
+            target = None
+            for group in groups:
+                score = float(cv2.matchTemplate(detail, group["template"], cv2.TM_CCOEFF_NORMED).max())
+                if score >= self.merge:
+                    target = group
+                    break
+            if target is None:
+                groups.append({"names": [name], "samples": [detail], "template": detail})
+            else:
+                target["names"].append(name)
+                target["samples"].append(detail)
+                target["template"] = np.mean(target["samples"], axis=0).astype(np.float32)
+
+        self.templates = []
+        for index, group in enumerate(groups):
+            for detail in group["samples"]:
+                self.templates.append((index, detail))
+        self.groups = [list(group["names"]) for group in groups]
+
+    # ── 对外接口 ────────────────────────────────────────────
+
+    def is_active(self, frame):
+        """画面里是否正摆着一副牌。
+
+        有底板时只要盘上还有牌就算在局内（残局只剩 1 张也不能判成「已结束」，
+        以前固定要求 ≥10 张，导致剩下最后几对时直接被当成小游戏结束了）。
+        看不到底板时才要求牌足够多，避免在别的界面误触发。
+        """
+        board = self.read(frame, classify=False)
+        if board is None:
+            return False
+        return board.count >= 1 if board.panel is not None else board.count >= self.min_cards
+
+    def read_cells(self, frame, layout):
+        """按已知网格逐格检查（内部已不需要，保留给旧调用方）。"""
+        return self.read(frame, layout=layout)
+
+    def read(self, frame, layout=None, classify=True):
+        """识别一帧。
+
+        layout 给定时沿用它的格点（尺寸按当前帧等比缩放），只重新判空；
+        否则优先找底板算格点，实在找不到才退回按牌阵拟合。
+        """
+        if frame is None or frame.ndim < 3:
+            return None
+        rgb = frame[:, :, :3]
+        height, width = rgb.shape[:2]
+
+        if layout is not None and layout.panel is not None and layout.size[0] > 0:
+            scale_x = width / layout.size[0]
+            scale_y = height / layout.size[1]
+            origin = (layout.origin[0] * scale_x, layout.origin[1] * scale_y)
+            pitch = (layout.pitch[0] * scale_x, layout.pitch[1] * scale_y)
+            panel = None
+            if layout.panel is not None:
+                px, py, pw, ph = layout.panel
+                panel = (px * scale_x, py * scale_y, pw * scale_x, ph * scale_y)
+            return self._read_grid(rgb, origin, pitch, layout.cols, layout.rows,
+                                   panel, classify)
+
+        panel = self._find_panel(rgb)
+        if panel is not None:
+            origin, pitch = self._grid_from_panel(panel)
+            board = self._read_grid(rgb, origin, pitch, self.cols, self.rows,
+                                    panel, classify)
+            return self._shift_retry(rgb, board, origin, pitch, panel, classify) \
+                if classify else board
+
+        return self._read_by_cards(rgb, classify)
+
+    # ── 网格读数 ────────────────────────────────────────────
+
+    @staticmethod
+    def _find_panel(rgb):
+        """找木色底板：三通道差明显偏暖、面积占全屏 20% 以上的最大连通块。"""
+        blue, green, red = cv2.split(rgb)
+        red = red.astype(np.int16)
+        green = green.astype(np.int16)
+        blue = blue.astype(np.int16)
+        tan = ((green - blue > 30) & (red - green > 15)
+               & (red < 235) & (green < 215) & (blue < 190)).astype(np.uint8)
+        tan = cv2.morphologyEx(tan, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        count, _, stats, _ = cv2.connectedComponentsWithStats(tan, connectivity=4)
+        height, width = rgb.shape[:2]
+        best = None
+        for index in range(1, count):
+            x, y, w, h, area = stats[index]
+            if area < 0.15 * width * height:
+                continue
+            if not 0.9 <= w / max(h, 1) <= 1.8:
+                continue
+            if best is None or area > best[4]:
+                best = (int(x), int(y), int(w), int(h), area)
+        return None if best is None else best[:4]
+
+    @staticmethod
+    def _grid_from_panel(panel):
+        """从底板包围盒推网格：x 用左边，y 用底边（顶边会被计时条吃掉）。"""
+        px, py, pw, ph = panel
+        pitch = PANEL_DX * pw
+        origin = (px + PANEL_X0 * pw, py + ph - PANEL_BOTTOM * pitch)
+        return origin, (pitch, pitch)
+
+    def _shift_retry(self, rgb, board, origin, pitch, panel, classify):
+        """认不出图案的牌太多时，把整套格点上下左右挪几像素再试一遍。
+
+        格点位置几乎全靠底板推，万一某个界面遮挡了底板底边（跟顶部计时条
+        吃掉顶边同理），整盘会整体偏移几个像素，图案分数掉到阈值以下，
+        表现就是「一堆 ?，一张也配不上」。这时不是调阈值，而是挪格点 ——
+        取「认得出来的牌最多」的那个位置。正常运行走不到这里。
+        """
+        if board.count < 2:
+            return board
+        unknown = sum(1 for label in board.cells.values() if label < 0)
+        if unknown <= max(1, int(0.5 * board.count)):
+            return board
+
+        best = board
+        best_score = board.count - unknown
+        for dx, dy in ((0, -3), (0, 3), (-3, 0), (3, 0), (0, -6), (0, 6)):
+            candidate = self._read_grid(
+                rgb, (origin[0] + dx, origin[1] + dy), pitch,
+                self.cols, self.rows, panel, classify,
+            )
+            score = candidate.count - sum(1 for v in candidate.cells.values() if v < 0)
+            if score > best_score:
+                best, best_score = candidate, score
+        return best
+
+    def _align(self, rgb, origin, pitch, cols, rows):
+        """用每张牌的实际中心微调格点（当前主流程不用，留作诊断）。
+
+        注意别用「格内亮像素总和最大」那一套：牌下沿有一圈几乎纯白的亮边，
+        会跟着牌一起进掩码，按面积投票反而会把格点往下拖 6px 并让图案分数崩掉。
+        """
+        mask = self._card_mask(rgb)
+        height, width = mask.shape[:2]
+        boxes = self._card_boxes(mask, width, height)
+        if not boxes:
+            return origin
+        residuals_x = []
+        residuals_y = []
+        for x, y, w, h in boxes:
+            center_x = x + w / 2
+            center_y = y + h / 2
+            col = round((center_x - origin[0]) / pitch[0])
+            row = round((center_y - origin[1]) / pitch[1])
+            if not (0 <= col < cols and 0 <= row < rows):
+                continue
+            dx = center_x - (origin[0] + col * pitch[0])
+            dy = center_y - (origin[1] + row * pitch[1])
+            if abs(dx) > 0.5 * pitch[0] or abs(dy) > 0.5 * pitch[1]:
+                continue
+            residuals_x.append(dx)
+            residuals_y.append(dy)
+        if not residuals_x:
+            return origin
+        shift_x = sorted(residuals_x)[len(residuals_x) // 2]
+        shift_y = sorted(residuals_y)[len(residuals_y) // 2]
+        shift_x = max(-6.0, min(6.0, shift_x))
+        shift_y = max(-6.0, min(6.0, shift_y))
+        return origin[0] + shift_x, origin[1] + shift_y
+
+    def _read_grid(self, rgb, origin, pitch, cols, rows, panel, classify):
+        mask = self._card_mask(rgb)
+        height, width = mask.shape[:2]
+        card = max(8, int(round(CARD_RATIO * min(pitch))))
+        icon = round(ICON_RATIO * min(pitch))
+
+        board = KiboBoard(
+            origin=(float(origin[0]), float(origin[1])),
+            pitch=(float(pitch[0]), float(pitch[1])),
+            cols=cols, rows=rows, size=(width, height),
+            panel=None if panel is None else tuple(float(v) for v in panel),
+        )
+        for col in range(cols):
+            for row in range(rows):
+                center_x = origin[0] + col * pitch[0]
+                center_y = origin[1] + row * pitch[1]
+                x = int(round(center_x - card / 2))
+                y = int(round(center_y - card / 2))
+                if x < 0 or y < 0 or x + card > width or y + card > height:
+                    continue
+                region = mask[y:y + card, x:x + card]
+                if region.size == 0 or region.mean() < OCCUPY_RATIO:
+                    continue
+                box = (x, y, card, card)
+                board.cells[(col, row)] = -1
+                board.boxes[(col, row)] = box
+                if classify:
+                    label, score = self._classify(rgb, box, icon)
+                    board.cells[(col, row)] = label
+                    board.scores[(col, row)] = score
+        return board
+
+    def _read_by_cards(self, rgb, classify):
+        """兜底：看不到底板时按牌阵反推格点（旧逻辑，已加尺寸过滤与相位拟合）。"""
+        height, width = rgb.shape[:2]
+        mask = self._card_mask(rgb)
+        boxes = self._card_boxes(mask, width, height)
+        if len(boxes) < self.min_cards:
+            return None
+
+        sides = [max(box[2], box[3]) for box in boxes]
+        card = sorted(sides)[len(sides) // 2]
+        xs = [box[0] + box[2] / 2 for box in boxes]
+        ys = [box[1] + box[3] / 2 for box in boxes]
+        fit_x = _fit_axis(xs, card)
+        fit_y = _fit_axis(ys, card)
+        if fit_x is None or fit_y is None:
+            return None
+        (phase_x, pitch_x), (phase_y, pitch_y) = fit_x, fit_y
+        if pitch_x <= 0 or pitch_y <= 0:
+            return None
+
+        icon = round(ICON_RATIO * min(pitch_x, pitch_y))
+        board = KiboBoard(pitch=(pitch_x, pitch_y), size=(width, height))
+        columns, rows = [], []
+        for box in boxes:
+            center_x = box[0] + box[2] / 2
+            center_y = box[1] + box[3] / 2
+            col = round((center_x - phase_x) / pitch_x)
+            row = round((center_y - phase_y) / pitch_y)
+            columns.append(col)
+            rows.append(row)
+            board.cells[(col, row)] = -1
+            board.boxes[(col, row)] = box
+            if classify:
+                label, score = self._classify(rgb, box, icon)
+                board.cells[(col, row)] = label
+                board.scores[(col, row)] = score
+        if not columns:
+            return None
+        # 把最小索引挪到 0，保持和底板网格一致的「左上角是 (0,0)」
+        shift_col = min(columns)
+        shift_row = min(rows)
+        if shift_col or shift_row:
+            board.cells = {(c - shift_col, r - shift_row): v for (c, r), v in board.cells.items()}
+            board.boxes = {(c - shift_col, r - shift_row): v for (c, r), v in board.boxes.items()}
+            board.scores = {(c - shift_col, r - shift_row): v for (c, r), v in board.scores.items()}
+        board.cols = max(columns) - shift_col + 1
+        board.rows = max(rows) - shift_row + 1
+        board.origin = (phase_x + shift_col * pitch_x, phase_y + shift_row * pitch_y)
+        return board
+
+    # ── 视觉细节 ────────────────────────────────────────────
+
+    @staticmethod
+    def _card_mask(rgb):
+        """卡片掩码：亮度高 + 饱和度低（白卡、以及鼠标悬停时的淡青高亮卡）。
+
+        木色底板 V≈190 / S≈108，明显过不了这两条；空格子最亮也只有 7% 面积达标，
+        而有牌时是 76% 以上，阈值放在 0.35 处留足余量。
+        """
+        hsv = cv2.cvtColor(rgb, cv2.COLOR_BGR2HSV)
+        value = hsv[:, :, 2]
+        saturation = hsv[:, :, 1]
+        mask = ((value > CARD_V_MIN) & (saturation < CARD_S_MAX)).astype(np.uint8)
+        return cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+
+    @staticmethod
+    def _card_boxes(mask, width, height):
+        """按连通域取卡片包围盒，尺寸按帧宽自适应（72px @1920），并按众数尺寸过滤。"""
+        count, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=4)
+        card_min = 0.025 * width
+        card_max = 0.075 * width
+        raw = []
+        for index in range(1, count):
+            x, y, w, h, area = stats[index]
+            if not (card_min <= w <= card_max and card_min <= h <= card_max):
+                continue
+            if not 0.75 <= w / max(h, 1) <= 1.3:
+                continue
+            # 图案本身是彩色的，白色像素只占卡片一部分；占空比低到 0.35 也算卡片
+            if area < 0.35 * w * h:
+                continue
+            raw.append((int(x), int(y), int(w), int(h)))
+        if not raw:
+            return []
+        # 计时条、气泡之类的白块尺寸和牌不一致，按中位尺寸再筛一遍
+        widths = sorted(box[2] for box in raw)
+        heights = sorted(box[3] for box in raw)
+        median_w = widths[len(widths) // 2]
+        median_h = heights[len(heights) // 2]
+        return [
+            box for box in raw
+            if abs(box[2] - median_w) <= 0.18 * median_w
+            and abs(box[3] - median_h) <= 0.18 * median_h
+        ]
+
+    def _classify(self, rgb, box, icon_side):
+        """裁出卡内图标，与模板库比对，返回 (label, score)。
+
+        label 为 -1 表示拿不准 —— 这种牌不参与配对，但仍挡住路径。
+
+        裁剪用「框中心 + 固定边长（按格距推算）」而不是「框内缩一圈」：
+        连通域包围盒在宽高各有 1~2px 抖动，按包围盒内缩会让图标整体偏移，
+        分数从 0.8 掉到 0.5。固定边长后再允许 ±1px 平移（模板 48 放在 50 画布上），
+        实测同一张图稳定在 0.7 以上。
+        """
+        if not self.templates:
+            return -1, 0.0
+        x, y, w, h = box
+        center_x = x + w / 2
+        center_y = y + h / 2
+        side = max(8, int(icon_side) + 2 * SEARCH)
+        x1 = int(round(center_x - side / 2))
+        y1 = int(round(center_y - side / 2))
+        icon = rgb[y1:y1 + side, x1:x1 + side]
+        if icon.shape[0] != side or icon.shape[1] != side:
+            return -1, 0.0
+        canvas = TEMPLATE_SIZE + 2 * SEARCH
+        gray = cv2.cvtColor(icon, cv2.COLOR_BGR2GRAY)
+        gray = cv2.resize(gray, (canvas, canvas), interpolation=cv2.INTER_AREA)
+        detail = _detail(gray)
+
+        scored = [
+            (float(cv2.matchTemplate(detail, template, cv2.TM_CCOEFF_NORMED).max()), label)
+            for label, template in self.templates
+        ]
+        best_score, best_label = max(scored)
+        # 领先幅度要和「其它图案」比，同图案的其它模板分数不算竞争者
+        other_score = max((score for score, label in scored if label != best_label), default=-1.0)
+        if best_score < self.threshold or best_score - other_score < self.margin:
+            return -1, best_score
+        return best_label, best_score

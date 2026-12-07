@@ -100,6 +100,11 @@ _RESTORE_FILES = [
     os.path.join("src", "tasks", "onetime", "radar_sample_task.py"),
     # 私有工具：雷达狩猎（逐点扫描 + 命中即暂停通知）。
     os.path.join("src", "tasks", "onetime", "radar_hunt_task.py"),
+    # 私有玩法：奇波好伙伴（连连看）检测 / 求解 / 自动消除。
+    # 官方无此三个文件，属新增而非覆盖；AutoMinigameTask 的接入靠字符串补丁。
+    os.path.join("src", "image", "kibo_pair_detector.py"),
+    os.path.join("src", "image", "kibo_pair_solver.py"),
+    os.path.join("src", "tasks", "trigger", "auto_kibo_pair_task.py"),
 ]
 
 
@@ -372,6 +377,38 @@ _P_HUNT_OLD = '''        ["src.tasks.onetime.radar_sample_task", "RadarSampleTas
 _P_HUNT_NEW = '''        ["src.tasks.onetime.radar_sample_task", "RadarSampleTask"],
         ["src.tasks.onetime.radar_hunt_task", "RadarHuntTask"],'''
 
+# ---- 小游戏：接第四个玩法「奇波好伙伴」 -------------------------------------
+# 官方 AutoMinigameTask 是「games 元组 + 每个玩法一个 Mixin」的结构，
+# 加玩法只有 4 处锚点。每处的 marker 都只在自己打完之后才出现，
+# 所以四条补丁互不吞没（apply() 是「marker 在就跳过」）。
+_P_MINIGAME_IMPORT_OLD = '''from src.tasks.trigger.treasure_unlock_task import TreasureUnlockGameplayMixin'''
+
+_P_MINIGAME_IMPORT_NEW = '''from src.tasks.trigger.treasure_unlock_task import TreasureUnlockGameplayMixin
+from src.tasks.trigger.auto_kibo_pair_task import KiboPairGameplayMixin'''
+
+_P_MINIGAME_CLASS_OLD = '''class AutoMinigameTask(JengaGameplayMixin, RhythmGameplayMixin, TreasureUnlockGameplayMixin, BaseGameTask, TriggerTask):
+    games = ("祖赞卡之梯", "音游", "宝箱开锁")'''
+
+_P_MINIGAME_CLASS_NEW = '''class AutoMinigameTask(JengaGameplayMixin, RhythmGameplayMixin, TreasureUnlockGameplayMixin, KiboPairGameplayMixin, BaseGameTask, TriggerTask):
+    games = ("祖赞卡之梯", "音游", "宝箱开锁", "奇波好伙伴")'''
+
+_P_MINIGAME_INIT_OLD = '''        self._init_treasure()'''
+
+_P_MINIGAME_INIT_NEW = '''        self._init_treasure()
+        self._init_kibo_pair()'''
+
+_P_MINIGAME_BRANCH_OLD = '''            elif self.config["宝箱开锁"] and self._lock_visible(frame):
+                game, sample, play = "宝箱开锁", self._track_sample(frame), self._unlock_chest'''
+
+_P_MINIGAME_BRANCH_NEW = '''            elif self.config["宝箱开锁"] and self._lock_visible(frame):
+                game, sample, play = "宝箱开锁", self._track_sample(frame), self._unlock_chest
+            elif self.config["奇波好伙伴"] and self._kibo().is_active(frame):
+                game, sample, play = "奇波好伙伴", self._kibo_pair_sample(frame), self._play_kibo_pair'''
+
+_P_MINIGAME_DESC_OLD = '''        self.description = self.tr("检测到已启用的小游戏时，自动完成祖赞卡之梯、音游或宝箱开锁。")'''
+
+_P_MINIGAME_DESC_NEW = '''        self.description = self.tr("检测到已启用的小游戏时，自动完成祖赞卡之梯、音游、宝箱开锁或奇波好伙伴。")'''
+
 _PATCHES = [
     (
         "any() TypeError",
@@ -437,6 +474,42 @@ _PATCHES = [
         "RadarHuntTask",
         _P_HUNT_OLD,
         _P_HUNT_NEW,
+    ),
+    (
+        "minigame import kibo pair",
+        os.path.join("src", "tasks", "trigger", "auto_minigame_task.py"),
+        "import KiboPairGameplayMixin",
+        _P_MINIGAME_IMPORT_OLD,
+        _P_MINIGAME_IMPORT_NEW,
+    ),
+    (
+        "minigame register kibo pair",
+        os.path.join("src", "tasks", "trigger", "auto_minigame_task.py"),
+        "KiboPairGameplayMixin, BaseGameTask",
+        _P_MINIGAME_CLASS_OLD,
+        _P_MINIGAME_CLASS_NEW,
+    ),
+    (
+        "minigame init kibo pair",
+        os.path.join("src", "tasks", "trigger", "auto_minigame_task.py"),
+        "self._init_kibo_pair()",
+        _P_MINIGAME_INIT_OLD,
+        _P_MINIGAME_INIT_NEW,
+    ),
+    (
+        "minigame branch kibo pair",
+        os.path.join("src", "tasks", "trigger", "auto_minigame_task.py"),
+        '"奇波好伙伴", self._kibo_pair_sample',
+        _P_MINIGAME_BRANCH_OLD,
+        _P_MINIGAME_BRANCH_NEW,
+    ),
+    (
+        # 描述里补上新玩法；官方改了措辞就 count=0 跳过，不影响其它补丁
+        "minigame desc kibo pair",
+        os.path.join("src", "tasks", "trigger", "auto_minigame_task.py"),
+        "音游、宝箱开锁或奇波好伙伴",
+        _P_MINIGAME_DESC_OLD,
+        _P_MINIGAME_DESC_NEW,
     ),
 ]
 

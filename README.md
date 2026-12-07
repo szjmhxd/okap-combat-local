@@ -34,6 +34,11 @@ ok-ap 本地战斗逻辑备份。用于在 ok-ap 官方自动更新（`AUTO_UPDA
 | `src/image/combat_hud.py` | 299 | BossState、盾徽提示、assist_ready、_debug_shield；已并入 v0.8.1 血条双色带判定 |
 | `src/image/attack_flash.py` | 新增 | 本地新增文件，官方无 |
 | `src/tasks/onetime/radar_sample_task.py` | 312 | 私有工具：逐锚点传送 + 按 V 截图，产出雷达样本集（官方无此文件） |
+| `src/image/kibo_pair_detector.py` | 新增 | 奇波好伙伴（连连看）视觉：底板定网格 + 模板匹配分类图案 |
+| `src/image/kibo_pair_solver.py` | 新增 | 奇波好伙伴求解：≤2 折连通判定 + 整局贪心规划（纯标准库） |
+| `src/tasks/trigger/auto_kibo_pair_task.py` | 新增 | 奇波好伙伴玩法：整局排完一口气点，每 5 对复核，无解才重置 |
+| `assets/kibo_pair/` | 新增 | 17 张图案模板，运行时按相似度合并成 9 类 |
+| `docs/kibo_pair.md` | 新增 | **实现声明**：方块标定/点击逻辑各自怎么实现、需要什么环境、性能要求 |
 | `patches/ok_ap_autopatch.py` | 整文件还原 + 字符串补丁，位于 `python/Lib/site-packages/` |
 | `patches/sitecustomize.py` | 解释器启动钩子，调用补丁器 |
 | `deploy.py` | 一键部署：把 `src/` 与 `patches/` 装到 ok-ap 目录 |
@@ -42,6 +47,19 @@ ok-ap 本地战斗逻辑备份。用于在 ok-ap 官方自动更新（`AUTO_UPDA
 | `tools/local_baseline.json` | 30 个文件的 sha256/行数快照，供体检比对 |
 
 官方原版 4 个角色（涂山小玉 / 末音 / 米蒂 / 米砂）未改动，不在本仓库内。
+
+## 奇波好伙伴（连连看式小游戏）
+
+自动玩「自动小游戏 → 奇波好伙伴」。策略是**先算完再一口气点**：进盘截一帧 → 一次性排出整局的
+消除顺序（边算边模拟移除）→ 按顺序连点，每 5 对复核一次，复核不过才重读重排。
+
+- **怎么定位牌**：网格钉在木色底板上（底板尺寸按比例推首格与格距），不钉在牌上——牌会消失，
+  底板不会；再用 HSV 判空 + 模板匹配认图案，认不准的标 `?` 不参与配对。
+- **怎么算点哪两张**：≤2 折连通判定 + 按「折弯数、开放度」排序的整局贪心规划。
+- **依赖**：只用 ok-ap 自带的 `cv2` / `numpy` / `pywin32`，无 GPU、无模型文件、不联网。
+- **开销**：识别约 70ms/帧、规划约 90ms/局；一局 7 帧，合计 ≈0.7s 计算，单核 3% 左右。
+
+完整说明（含实测数据、常量、限制）见 **[docs/kibo_pair.md](docs/kibo_pair.md)**。
 
 ## 雷达采样工具（私有采集脚本）
 
