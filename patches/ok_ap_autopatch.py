@@ -50,7 +50,17 @@ _LOG_NAME = "ok-ap-autopatch.log"
 #     _boss_bar / boss_health_width（shiny_scheduler.py 用）。这两个符号被我们**不覆盖**
 #     的官方模块 import，缺一个就 ImportError，已补进 payload；
 #   - src/char/* 官方零改动；claim_daily_task / run_route_task / route/* 的改动不在覆盖范围。
-_RESTORE_BASELINE = {"v0.7.0", "v0.8.0", "v0.8.1", "v0.9.0", "v0.9.1", "v0.9.2"}
+#
+# v0.9.3 核对记录（2026-12-07）：修「大世界 boss 误判提前脱战」，改的是我们**覆盖**的两个文件：
+#   - src/image/combat_hud.py：新增 BOSS_BAR_WIDTH=610（被官方 route/shiny_scheduler.py
+#     import，必须导出）、_bar_edge_coverage 同行扫描（逐列挑亮暗像素会被草地把成假横线）、
+#     battle_visible 把 _boss_bar 纳入判据（残血红条只剩几像素/被闪光盖住）。均已移植；
+#   - src/combat/combat.py：HUD_HIDE_TIMEOUT=6.0 / COMBAT_EXIT_DELAY=0.8 / _record_battle_hud /
+#     detect_in_combat 用 team_state 槽位数量 + _exit_check_since / switch_to 按可见时间扣超时。
+#     已移植，并保留本地独有的 search_enemy（转视角找怪，官方没有这段）。
+#   - src/core/base_mixin/map_mixin.py 官方 +55 行（pan 重试 + opencc 繁简），不在覆盖范围；
+#     已实测应用解释器内 opencc / src.image.stability / map_mixin 均可导入，雷达功能不受影响。
+_RESTORE_BASELINE = {"v0.7.0", "v0.8.0", "v0.8.1", "v0.9.0", "v0.9.1", "v0.9.2", "v0.9.3"}
 
 # 需要还原的文件（相对 working/）。活动/录制/闪白三个本地新增模块被
 # combat.py 与 default_scheduler.py 硬引用，缺一个就 ImportError，必须一起还原。

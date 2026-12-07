@@ -8,6 +8,45 @@
 
 ---
 
+## 2026-12-07 · 兼容官方 v0.9.3（修大世界 boss 提前脱战）
+
+**经过**：官方 v0.9.3 于 12-06 22:20 自动更新，闸门照例拦（`restored 0`），
+`working/src` 25 个文件是官方版。v0.9.3 恰好改的是我们**覆盖中的两个核心文件**。
+
+**① `BOSS_BAR_WIDTH` 又是「官方 import 我们符号」的坑**
+`src/route/shiny_scheduler.py` 现在写的是
+`from src.image.combat_hud import BOSS_BAR_WIDTH, battle_visible, boss_health_width`。
+我们那份 338 行 `combat_hud.py` 没这个常量 → 直接还原就 `ImportError` 启动崩。
+（连续第二天：v0.9.2 是 `boss_health_width` / `on_foot_attack_visible`，v0.9.3 是 `BOSS_BAR_WIDTH`。
+**以后每次 diff 都要专门扫「官方 import 我方被覆盖文件的符号」这一项。**）
+
+**② `combat_hud.py` 338 → 357 行**（检测侧加固）
+- 新增 `BOSS_BAR_WIDTH = 610`；
+- `_boss_bar` 改用 `_bar_edge_coverage()`：整条边用**同一对扫描行**比较，不再逐列各挑
+  亮暗像素（草地纹理会被拼成假横线）；
+- `battle_visible` 把 `_boss_bar is not None` 纳入判据：残血 boss 红条只剩几像素、
+  扣血闪光还会盖住它，只靠 `_has_enemy_bar` 会误判「战斗结束」。
+
+**③ `combat.py` 654 → 775 行**（脱战 / 切人判据）
+- 类常量 `HUD_HIDE_TIMEOUT = 6.0`、`COMBAT_EXIT_DELAY = 0.8`；
+- 新增 `_record_battle_hud()`，统一记录「最后一次看到战斗界面」；
+- `detect_in_combat`：改读 `team_state` 的**槽位数量**，`count < len(self.chars)` 时不续期；
+  队伍栏恢复后从 `_exit_check_since` 起算 0.8s 才确认脱战；
+- `switch_to`：超时按「HUD 可见的实际时间」扣（`remaining` / `visible_since`），
+  总等待封顶 `switch_char_time_out + HUD_HIDE_TIMEOUT`。
+- **保留本地独有的 `search_enemy`（转视角找怪）**，官方没有这段，不能整段替换。
+
+**不影响的**：`map_mixin.py` 官方 +55 行（pan 重试 + opencc 繁简转换），不在覆盖范围；
+实测应用解释器内 `opencc` / `src.image.stability` / `map_mixin` 均正常导入，雷达两功能不受影响。
+
+**验证**：还原 24 文件、二次幂等；`check_state` 31/31 一致；unittest 7 passed；
+冒烟 import 14 个模块全通；断言 `BOSS_BAR_WIDTH=610`、两个新常量、`_record_battle_hud`、
+`search_enemy` 保留、脱战判据含槽位数量 + `_exit_check_since`。
+
+**待实机确认**：大世界打 boss 不再提前脱战；演出期间切人不卡死。
+
+---
+
 ## 2026-12-06 · 修「入战头像读成默认 → 一直切人原地不动」
 
 **现象**：13:52 之后日志全是

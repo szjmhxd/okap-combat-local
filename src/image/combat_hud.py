@@ -13,6 +13,11 @@ from src.image.team_portraits import valid_frame
 
 _logger = Logger.get_logger(__name__)
 
+# 首领血条宽度（逻辑像素）。官方 v0.9.3 起 route/shiny_scheduler.py 会
+# `from src.image.combat_hud import BOSS_BAR_WIDTH`，本地层必须导出该常量。
+BOSS_BAR_WIDTH = 610
+
+
 
 def hud_crop(frame, left, top, right, bottom):
     height, width = frame.shape[:2]
@@ -90,7 +95,10 @@ def enemy_bar_visible(frame):
 
 
 def battle_visible(frame):
-    return valid_frame(frame) and (_has_challenge_timer(frame) or _has_enemy_bar(frame))
+    # v0.9.3：残血首领的红条可能只剩几个像素，扣血闪光还会把它完全盖住。
+    # 此时外框仍然可见，所以首领血条本身也要算作「战斗还在」。
+    return valid_frame(frame) and (
+        _boss_bar(frame) is not None or _has_challenge_timer(frame) or _has_enemy_bar(frame))
 
 
 def on_foot_attack_visible(frame):
@@ -226,18 +234,29 @@ def _snap_prompt(frame, tag: str):
         _logger.info(f"snap shield prompt failed: {exc}")
 
 
+def _bar_edge_coverage(rim, inside, contrast):
+    """外框亮线与内侧底色是否横贯整条边。
+
+    v0.9.3：整条边必须用同一对扫描行比较；逐列各挑亮暗像素会把草地等细碎纹理
+    拼成一条假横线，导致血条误判。
+    """
+    bright = rim[rim.mean(axis=1).argmax()]
+    dark = inside[inside.mean(axis=1).argmin()]
+    return np.mean(bright - dark > contrast)
+
+
 def _boss_bar(frame):
     """首领血条区域；外框亮线与填充色都不满足时返回 None（被遮挡 / 不是首领）。"""
     if not valid_frame(frame):
         return None
-    bar = hud_crop(frame, 655, 75, 1265, 150)
+    bar = hud_crop(frame, 655, 75, 655 + BOSS_BAR_WIDTH, 150)
     # 血条外框的上下亮线横贯画面，残血、扣血白条和背后的火焰都不改变它们的位置。
     gray = cv2.cvtColor(bar, cv2.COLOR_BGR2GRAY).astype(np.int16)
-    top = gray[13:16].max(axis=0) - gray[16:18].min(axis=0)
-    bottom = gray[31:34].max(axis=0) - gray[28:31].min(axis=0)
+    if _bar_edge_coverage(gray[13:16], gray[16:18], 10) < .42:
+        return None
     b, g, r = bar[22, :60].astype(np.int16).T
     red_fill = np.mean((r > 180) & (r - g > 80) & (r - b > 90)) > .70
-    if np.mean(top > 10) < .42 or (np.mean(bottom > 12) < .64 and not red_fill):
+    if not red_fill and _bar_edge_coverage(gray[31:34], gray[28:31], 12) < .64:
         return None
     return bar
 

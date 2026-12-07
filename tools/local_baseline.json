@@ -1,21 +1,21 @@
 {
-  "generated_at": "2026-12-06 11:42:07",
+  "generated_at": "2026-12-07 09:46:09",
   "files": {
     "src/char/_roles.py": {
       "sha256": "b40020255b08987ad3a8e550d85b7eac497a466aac05bbf7c0d6987bda168612",
       "lines": 128
     },
     "src/char/abby.py": {
-      "sha256": "92d3e8eab1e6790a0e148c42bfcfae1ff0224016188c86c241a03edc50ddb32f",
-      "lines": 106
+      "sha256": "e075b8543ab73c81ddaa4e9c83bd7344fea637e48039a2c1641caa55f648e3c7",
+      "lines": 173
     },
     "src/char/anais.py": {
-      "sha256": "e6d094548ca63fbb4156006f54acc95a6860b02be30b4965494d940fbcd51b8a",
-      "lines": 39
+      "sha256": "ca9952b08810d677824d9a810577a22c7870f1fd737f456045478ab7bfa4c3de",
+      "lines": 55
     },
     "src/char/base_char.py": {
-      "sha256": "acecbe31ef7b0157fc3ae48e3e1c1c5dfe1b3c97153674f3294a58a9abea4497",
-      "lines": 585
+      "sha256": "f293be8cf7835d04ff48f1e74e482a2f929075099418189e14dd680f9dea1e0d",
+      "lines": 600
     },
     "src/char/cathbelle.py": {
       "sha256": "9c6613e3424b663b030e22e2ee9f209f44e7514f6b98a0e51c2d79614b00dc13",
@@ -74,8 +74,8 @@
       "lines": 55
     },
     "src/char/shalle.py": {
-      "sha256": "2a692e1a965211a5b1a8ec7bdc580a0a839e1efd205673722fee0e4d1a30ca77",
-      "lines": 62
+      "sha256": "b6b23bc9f410d93949ce514537b584384ae6ed046499e61f70b982958e9e6f47",
+      "lines": 127
     },
     "src/char/starborn.py": {
       "sha256": "d0e5388358290e2f57510df5127411ced5899cf4a0c804188696ab571a0d989b",
@@ -94,16 +94,16 @@
       "lines": 21
     },
     "src/combat/combat.py": {
-      "sha256": "01d1cf170d9cabf316d043add8e3f2e27f49ad117e1b6198cc8d0d703457cd8b",
-      "lines": 654
+      "sha256": "057f646f4e3abb7623cc523d78440c5a8ef08d79ebb5e3911f8a6a275c78ba3d",
+      "lines": 775
     },
     "src/combat/combat_state.py": {
       "sha256": "afdf7deca3057d9ce5332cbbc2526c333e2e23a29ef48b5a0488026b52d59e14",
       "lines": 101
     },
     "src/combat/default_scheduler.py": {
-      "sha256": "10f452f47bb53b30232af1bca42b0de16f0fee39ea8fbea928847285883726f8",
-      "lines": 363
+      "sha256": "28f235d0452c9947540fa223783308dc62d7c5d62c97e52c838f1f1d759b51ac",
+      "lines": 365
     },
     "src/combat/frame_recorder.py": {
       "sha256": "1b528adb2343ca6bf019c2e8ff029d1032ffda7ff06f3f09a9bc0d606ba178db",
@@ -114,12 +114,12 @@
       "lines": 242
     },
     "src/image/combat_hud.py": {
-      "sha256": "bb50b94c68883e0fd8909b17ef6dad7770710e951dbef8948d196c65f7915b0e",
-      "lines": 338
+      "sha256": "21f0a06f5faecdf348b56bf74b279b90f84b097bdc5909386c274e75c646371f",
+      "lines": 357
     },
     "src/tasks/onetime/radar_hunt_task.py": {
-      "sha256": "e882411a64e47c2ca90edbee5748500c60bc944d175524c2b7b16b207fff8735",
-      "lines": 540
+      "sha256": "a5a18d78222966495936b40d9902146d64fad5abe34851e7123dd27884b135d2",
+      "lines": 562
     },
     "src/tasks/onetime/radar_sample_task.py": {
       "sha256": "dbb51fa8a792f32223745a83fe0d1b44948993668ad7becff00cc7d12e7fd804",
