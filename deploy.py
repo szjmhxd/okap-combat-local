@@ -3,7 +3,13 @@
 用途：ok-ap 被重装 / 换机器 / site-packages 被清空后，一条命令恢复：
   python deploy.py [ok-ap 应用目录]
 
-默认应用目录：C:/Game-OneDragon/ok-ap/data/apps/ok-ap
+默认应用目录：按下列顺序自动探测，取第一个存在 site-packages 的
+  1. 环境变量 OKAP_APP_DIR
+  2. 本仓库上一级目录下的 data/apps/ok-ap（仓库放在安装目录里时自动命中）
+  3. C:/Game-OneDragon/AzurPromilia/ok-ap/data/apps/ok-ap
+  4. C:/Game-OneDragon/蓝色星原/ok-ap/data/apps/ok-ap
+  5. C:/Game-OneDragon/ok-ap/data/apps/ok-ap（旧位置，兜底）
+也可直接传参覆盖：python deploy.py <ok-ap 应用目录>
 做的事：
   1. 仓库 src/ 下的 11 个文件 -> python/Lib/site-packages/ok_ap_restore_payload/src/
   2. patches/ok_ap_autopatch.py -> python/Lib/site-packages/ok_ap_autopatch.py
@@ -18,7 +24,18 @@ import shutil
 import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_APP = r"C:/Game-OneDragon/ok-ap/data/apps/ok-ap"
+_APP_CANDIDATES = [
+    os.environ.get("OKAP_APP_DIR") or "",
+    os.path.join(os.path.dirname(HERE), "data", "apps", "ok-ap"),  # 仓库与安装目录同级
+    r"C:/Game-OneDragon/AzurPromilia/ok-ap/data/apps/ok-ap",        # 2026-12-07 15:27 起的安装位置
+    r"C:/Game-OneDragon/蓝色星原/ok-ap/data/apps/ok-ap",             # 12-07 14:4x 的过渡位置
+    r"C:/Game-OneDragon/ok-ap/data/apps/ok-ap",                      # 旧位置，兜底
+]
+_APP_CANDIDATES = [p for p in _APP_CANDIDATES if p]
+DEFAULT_APP = next(
+    (p for p in _APP_CANDIDATES if os.path.isdir(os.path.join(p, "python", "Lib", "site-packages"))),
+    _APP_CANDIDATES[0],
+)
 
 FILES = [
     # 角色打法模板（按战斗定位标签分档），必须排在其它 char 之前拷。

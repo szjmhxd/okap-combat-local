@@ -312,6 +312,30 @@ _P_LOOP_NEW = '''        for _ in self.loop(time_out, yield_frame=False, raise_i
                 continue
             if self._ensure_main(esc):'''
 
+# 官方 v0.9.3 把 `if any(self.handle_login(), ...)` 改成 or 链，并把
+# ensure_main 的循环体改成 deadline 预算式，上面两个锚点因此失效（count=0）。
+# 以下两条是等价的 v0.9.3+ 版本：锚点只在新结构里存在，旧版本自动跳过。
+_P_CHAIN93_OLD = '''        except PageNotFoundError:
+            if self.handle_login() or self.handle_confirm() or self.handle_claim_popup():
+                self.sleep(self.once_sleep_time)'''
+
+_P_CHAIN93_NEW = '''        except PageNotFoundError:
+            if (self.handle_start_journey() or self.handle_login()
+                    or self.handle_confirm() or self.handle_claim_popup()):
+                self.sleep(self.once_sleep_time)'''
+
+_P_LOOP93_OLD = '''        for _ in self.loop(time_out, yield_frame=False, raise_if_time_out=False):
+            remaining = deadline - self.active_time()'''
+
+_P_LOOP93_NEW = '''        for _ in self.loop(time_out, yield_frame=False, raise_if_time_out=False):
+            # START_JOURNEY_HOOK 启动后的「开始旅程」页可能被页面拓扑识别成某个已知页面，
+            # ui_ensure 于是走导航循环而不抛 PageNotFoundError；每轮开头先检测一次，
+            # 命中即点击进入游戏，避免卡在该页空转。
+            if self.handle_start_journey():
+                self.sleep(max(self.once_sleep_time, 2))
+                continue
+            remaining = deadline - self.active_time()'''
+
 _P_POWER_OLD = '''    def _get_power(self):
         for _ in self.loop(3, raise_if_time_out=CannotFindException('Failed to get power.')):
             boxes = self.ocr(box=self.box_of_screen(0.8635, 0.0417, 0.9187, 0.0593))
@@ -376,6 +400,22 @@ _PATCHES = [
         "if self.handle_start_journey():",
         _P_LOOP_OLD,
         _P_LOOP_NEW,
+    ),
+    (
+        # v0.9.3+ 结构：登录/确认/领取弹窗改成 or 链
+        "start_journey chain (v0.9.3+)",
+        os.path.join("src", "core", "base_game_task.py"),
+        "self.handle_start_journey() or self.handle_login()",
+        _P_CHAIN93_OLD,
+        _P_CHAIN93_NEW,
+    ),
+    (
+        # v0.9.3+ 结构：ensure_main 循环体改成 deadline 预算式
+        "start_journey loop hook (v0.9.3+)",
+        os.path.join("src", "core", "base_game_task.py"),
+        "# START_JOURNEY_HOOK",
+        _P_LOOP93_OLD,
+        _P_LOOP93_NEW,
     ),
     (
         "power OCR box + iterate",

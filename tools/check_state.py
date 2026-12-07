@@ -24,7 +24,25 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 BASELINE_PATH = Path(__file__).resolve().parent / "local_baseline.json"
-DEFAULT_APP_DIR = Path(os.environ.get("OKAP_APP_DIR", r"C:/Game-OneDragon/ok-ap/data/apps/ok-ap"))
+
+
+def _detect_app_dir() -> Path:
+    """环境变量优先，其次「仓库同级/上一级」的安装目录，最后退回旧路径。"""
+    env = os.environ.get("OKAP_APP_DIR")
+    if env:
+        return Path(env)
+    for cand in (
+        REPO.parent / "data" / "apps" / "ok-ap",          # 仓库放在安装目录里时自动命中
+        Path(r"C:/Game-OneDragon/AzurPromilia/ok-ap/data/apps/ok-ap"),
+        Path(r"C:/Game-OneDragon/蓝色星原/ok-ap/data/apps/ok-ap"),
+        Path(r"C:/Game-OneDragon/ok-ap/data/apps/ok-ap"),  # 旧位置，兜底
+    ):
+        if (cand / "python" / "Lib" / "site-packages").is_dir():
+            return cand
+    return Path(r"C:/Game-OneDragon/ok-ap/data/apps/ok-ap")
+
+
+DEFAULT_APP_DIR = _detect_app_dir()
 
 
 def sha256(path: Path) -> str:
