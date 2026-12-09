@@ -78,6 +78,33 @@ class PlanTest(unittest.TestCase):
         good = [((1, 0), (2, 0), 0), ((0, 0), (3, 0), 0)]
         self.assertEqual(replay_check(cells, good, bounds), -1)
 
+    def test_unknown_card_blocks_path(self):
+        """未知牌（label<0）不参与配对，但必须继续挡路。
+
+        回归：plan_all/replay_check 曾把未知牌从盘面里滤掉，它就「消失」成
+        空格，0 折路径直接从它身上穿过去 —— 游戏里那对点不掉，复核报
+        「N 对没消」（2026-12-09 实测日志 (2,2)↔(2,6)·0折 穿过 (2,3) 未知牌）。
+        """
+        cells = {(0, 0): 1, (1, 0): -1, (2, 0): 1}
+        bounds = grid_bounds(3, 1, 0)          # 不许绕外圈，直线是唯一通路
+        plan, left = plan_all(cells, bounds)
+        self.assertEqual(plan, [])             # 不能穿过去 → 排不出对
+        self.assertEqual(set(left), {(0, 0), (1, 0), (2, 0)})
+        # 就算硬把这对塞进计划，复核也必须检出来
+        self.assertEqual(replay_check(cells, [((0, 0), (2, 0), 0)], bounds), 0)
+
+    def test_unknown_card_only_blocks_its_own_cell(self):
+        """未知牌只挡自己那格：绕外圈仍要能排进计划，别矫枉过正。"""
+        cells = {(0, 0): 1, (1, 0): -1, (2, 0): 1}
+        bounds = grid_bounds(3, 1, 1)          # 允许绕外圈一行
+        plan, left = plan_all(cells, bounds)
+        self.assertEqual(len(plan), 1)
+        first, second, turns = plan[0]
+        self.assertEqual({first, second}, {(0, 0), (2, 0)})
+        self.assertEqual(turns, 2)             # 上去—横走—下来，正好 2 折
+        self.assertEqual(set(left), {(1, 0)})  # 未知牌还在盘上
+        self.assertEqual(replay_check(cells, plan, bounds), -1)
+
 
 if __name__ == "__main__":
     unittest.main()

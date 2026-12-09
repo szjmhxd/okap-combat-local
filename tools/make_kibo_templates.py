@@ -3,6 +3,7 @@
 只用 Pillow，不依赖 numpy / cv2，方便在任意 python 下跑：
 
     python tools/make_kibo_templates.py <截图.png> [输出目录]
+    python tools/make_kibo_templates.py --append <截图.png> [输出目录]
 
 做的事：
   1. 在棋盘 ROI 内按「近白低饱和」阈值找出所有卡片连通域（约 72x72）
@@ -12,6 +13,11 @@
   5. 生成 _contact.png 拼图，人工过一眼就能看出漏切/错聚
 
 输出的每张 png 就是一个图案模板，文件名即类别号。
+
+`--append`：不删旧模板，只把「库里还没有」的新图案补进去（与现有模板
+相似度 >= SIM 的聚类直接跳过），编号从现有最大号顺延，最后重建拼图。
+发现新图案时优先用它，别整库重新生成——重新生成只含这一张截图里的
+图案，会把别的截图贡献的类弄丢。
 """
 
 import sys
@@ -120,15 +126,20 @@ def fingerprint(card_img):
 
 
 def cosine(a, b):
-    return sum(x * y for x, y in zip(a, b))
+    """真余弦相似度。聚类质心是成员均值、模长 < 1，不归一会把分数系统性压低。"""
+    norm_a = sum(x * x for x in a) ** 0.5 or 1.0
+    norm_b = sum(x * x for x in b) ** 0.5 or 1.0
+    return sum(x * y for x, y in zip(a, b)) / (norm_a * norm_b)
 
 
 def main():
-    if len(sys.argv) < 2:
+    append = "--append" in sys.argv[1:]
+    args = [a for a in sys.argv[1:] if a != "--append"]
+    if not args:
         print(__doc__)
         return 1
-    shot = Path(sys.argv[1])
-    out = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).resolve().parents[1] / "assets" / "kibo_pair"
+    shot = Path(args[0])
+    out = Path(args[1]) if len(args) > 1 else Path(__file__).resolve().parents[1] / "assets" / "kibo_pair"
     out.mkdir(parents=True, exist_ok=True)
 
     im = Image.open(shot).convert("RGB")
@@ -189,31 +200,61 @@ def main():
         else:
             clusters.append({"fp": print_, "items": [(box, icon)]})
 
-    for old in out.glob("type_*.png"):
-        old.unlink()
+    # 追加模式：先记下现有模板的指纹与最大编号，跑出来的聚类跟库里同型的跳过
+    existing_fp = []
+    next_index = 0
+    for path in sorted(out.glob("type_*.png")):
+        try:
+            index = int(path.stem.split("_", 1)[1])
+        except ValueError:
+            continue
+        next_index = max(next_index, index + 1)
+        if append:
+            existing_fp.append(fingerprint(Image.open(path).convert("L")))
 
-    labels = []
+    if not append:
+        for old in out.glob("type_*.png"):
+            old.unlink()
+
+    labels = []          # [(名字, 本截图张数, 首张位置)]
+    skipped = 0
     for index, cluster in enumerate(clusters):
         items = cluster["items"]
         # 取聚类中最接近质心的一张做代表，避免选到残缺/遮挡的那张
         best = max(items, key=lambda item: cosine(fingerprint(item[1]), cluster["fp"]))
-        best[1].save(out / f"type_{index:02d}.png")
-        labels.append((f"type_{index:02d}", len(items), best[0]))
+        if append:
+            if any(cosine(cluster["fp"], fp) >= SIM for fp in existing_fp):
+                skipped += 1
+                continue
+            name = f"type_{next_index:02d}"
+            next_index += 1
+        else:
+            name = f"type_{index:02d}"
+        best[1].save(out / f"{name}.png")
+        labels.append((name, len(items), best[0]))
 
-    print(f"[OK] 图案模板 {len(clusters)} 个 -> {out}")
+    if append:
+        print(f"[OK] 追加新图案 {len(labels)} 个（跳过与现有同型 {skipped} 个）-> {out}")
+    else:
+        print(f"[OK] 图案模板 {len(clusters)} 个 -> {out}")
     for name, count, box in sorted(labels, key=lambda t: -t[1]):
         print(f"  {name}  x{count:<2}  首张位置 {box[0]},{box[1]}")
 
-    # 拼图：每行 8 个，副标题写模板名与张数
+    # 拼图：从输出目录现读（追加模式下新旧模板都在里面），每行 8 个
+    icons = []
+    for path in sorted(out.glob("type_*.png")):
+        count = next((c for n, c, _ in labels if n == path.stem), None)
+        icons.append((path.stem, count, Image.open(path).convert("L")))
     cell = 72
     cols = 8
-    rows = (len(clusters) + cols - 1) // cols
+    rows = (len(icons) + cols - 1) // cols
     sheet = Image.new("RGB", (cols * cell, rows * (cell + 18)), (255, 255, 255))
     draw = ImageDraw.Draw(sheet)
-    for index, (name, count, _) in enumerate(labels):
+    for index, (name, count, icon) in enumerate(icons):
         cx, cy = (index % cols) * cell, (index // cols) * (cell + 18)
-        sheet.paste(clusters[index]["items"][0][1].convert("RGB"), (cx + 12, cy + 2))
-        draw.text((cx + 8, cy + 54), f"{name[-2:]} x{count}", fill=(20, 20, 20))
+        sheet.paste(icon.convert("RGB"), (cx + 12, cy + 2))
+        caption = name[-2:] if count is None else f"{name[-2:]} x{count}"
+        draw.text((cx + 8, cy + 54), caption, fill=(20, 20, 20))
     sheet.save(out / "_contact.png")
     print(f"[OK] 拼图 -> {out / '_contact.png'}")
     return 0

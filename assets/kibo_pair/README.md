@@ -14,11 +14,13 @@
 ## 怎么加新图案
 
 1. 在游戏里截一张盘面（整屏 1920×1080，别裁）
-2. `python tools/make_kibo_templates.py <截图.png>` 直接重新生成整个库
-   （会先清掉旧 `type_*.png`；如果只想追加，先备份旧文件）
-3. 看 `_contact.png`：确认每个格子是一张干净、完整的图案
+2. `python tools/make_kibo_templates.py --append <截图.png>` 只把库里没有的
+   新图案补进去（与现有模板同型的聚类会跳过，编号顺延，不碰旧文件）。
+   **别去掉 `--append`**：不带它会清空整个库重新生成，只留这一张截图里的
+   图案，其它截图贡献的类会丢
+3. 看 `_contact.png`：确认每个新格子是一张干净、完整的图案
 4. `python tools/check_kibo_board.py <截图.png>` 复验：
-   牌数对不对、有没有 `?`、能不能算出可连对
+   牌数对不对、有没有 `?`、各类张数是否全为偶数
 5. `python deploy.py` 把模板铺到 `working/assets/kibo_pair/`
 
 ## 注意

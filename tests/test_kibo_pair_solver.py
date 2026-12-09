@@ -74,6 +74,12 @@ class ConnectTurnsTest(unittest.TestCase):
         cells = board(["12"])
         self.assertIsNone(connect_turns(cells, (0, 0), (1, 0), outer_bounds(cells)))
 
+    def test_unknown_card_blocks_straight_line(self):
+        """未知牌（label<0）是占格的真牌：挡路，但绕外圈仍可通。"""
+        cells = {(0, 0): 1, (1, 0): -1, (2, 0): 1}
+        self.assertIsNone(connect_turns(cells, (0, 0), (2, 0), outer_bounds(cells, 0)))
+        self.assertEqual(connect_turns(cells, (0, 0), (2, 0), outer_bounds(cells, 1)), 2)
+
 
 class MoveOrderTest(unittest.TestCase):
     def test_prefers_fewer_turns(self):

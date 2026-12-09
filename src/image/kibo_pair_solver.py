@@ -102,7 +102,8 @@ def grid_bounds(cols, rows, padding=1):
 def find_moves(cells, bounds=None, padding=1):
     """枚举所有可连的对，按（折弯数、局面开放度）排序。
 
-    cells: {(col, row): label}，label 为负数表示识别不确定，永不参与配对。
+    cells: {(col, row): label}，label 为负数表示识别不确定：永不参与配对，
+    但仍占格挡路（传进来的就是盘面全量，别先滤掉）。
     bounds: (lo_x, lo_y, hi_x, hi_y)；不传则按有牌格子的极值外扩 padding。
     返回 [(a, b, turns)]。
     """
@@ -156,14 +157,14 @@ def plan_all(cells, bounds=None, blocked=frozenset(), padding=1, limit=0):
 
     Returns:
         (plan, remaining)：plan 为 [(a, b, turns), ...] 按执行顺序，
-        remaining 为排不完时剩下的牌。
+        remaining 为排不完时剩下的牌（含未知牌——它永远排不进计划）。
     """
     if bounds is None:
         bounds = outer_bounds(cells, padding)
-    remaining = {
-        pos: label for pos, label in cells.items()
-        if label is not None and label >= 0
-    }
+    # 全部牌都留在盘上当障碍：未知牌（label<0）只是不参与配对（find_moves
+    # 里跳过），但仍然是占格的真牌。以前在这里把它过滤掉，未知牌就「消失」
+    # 成空格，0 折路径直接从它身上穿过去 → 游戏不认，复核报「N 对没消」。
+    remaining = dict(cells)
     plan = []
     while limit <= 0 or len(plan) < limit:
         pick = None
@@ -183,14 +184,12 @@ def plan_all(cells, bounds=None, blocked=frozenset(), padding=1, limit=0):
 def replay_check(cells, plan, bounds=None, padding=1):
     """校验一份计划：按顺序逐步模拟移除，每一步都必须真的连得上。
 
+    与 plan_all 同一套语义：未知牌留在盘上当障碍，只从盘上拿掉被消的对。
     返回第一个失败的下标；全部通过返回 -1。
     """
     if bounds is None:
         bounds = outer_bounds(cells, padding)
-    remaining = {
-        pos: label for pos, label in cells.items()
-        if label is not None and label >= 0
-    }
+    remaining = dict(cells)
     for index, (a, b, _) in enumerate(plan):
         if a not in remaining or b not in remaining:
             return index
