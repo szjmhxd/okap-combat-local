@@ -125,8 +125,8 @@ samples/radar/
 python deploy.py
 # 3. 改过 src/ 就刷新文件快照，否则体检会误报「不一致」
 python tools/check_state.py --write
-# 4. 跑回归测试
-cd "<ok-ap working>" && ../python/python.exe -m unittest discover -s tests -v
+# 4. 跑回归测试（合并树 = 官方 working/src + 本仓库覆盖层，必须用 ok-ap 自带 python）
+<ok-ap python>/python.exe tools/run_tests.py
 # 5. 重启 ok-ap，再确认体检通过
 python tools/check_state.py
 ```

@@ -1,6 +1,14 @@
 {
-  "generated_at": "2026-12-07 09:46:09",
+  "generated_at": "2026-12-09 17:00:54",
   "files": {
+    "src/__init__.py": {
+      "sha256": "0d07153f23510170f587b3b12931af821a867912d0288f8882ac3a77fb3e8c5a",
+      "lines": 7
+    },
+    "src/char/__init__.py": {
+      "sha256": "e6b5b22030817480fdaa8b0b3951b609cc6aec51b943392f0c325b8240bba815",
+      "lines": 10
+    },
     "src/char/_roles.py": {
       "sha256": "b40020255b08987ad3a8e550d85b7eac497a466aac05bbf7c0d6987bda168612",
       "lines": 128
@@ -117,6 +125,14 @@
       "sha256": "21f0a06f5faecdf348b56bf74b279b90f84b097bdc5909386c274e75c646371f",
       "lines": 357
     },
+    "src/image/kibo_pair_detector.py": {
+      "sha256": "d4926da00e4ec27dfed6abd33af50aec853a3229173f066687e5e4b84ca2dc63",
+      "lines": 418
+    },
+    "src/image/kibo_pair_solver.py": {
+      "sha256": "13f782bae878faa3d38f35225f699b0969b783722b80b4088c7bb4cd199cdddd",
+      "lines": 216
+    },
     "src/tasks/onetime/radar_hunt_task.py": {
       "sha256": "a5a18d78222966495936b40d9902146d64fad5abe34851e7123dd27884b135d2",
       "lines": 562
@@ -124,6 +140,10 @@
     "src/tasks/onetime/radar_sample_task.py": {
       "sha256": "dbb51fa8a792f32223745a83fe0d1b44948993668ad7becff00cc7d12e7fd804",
       "lines": 394
+    },
+    "src/tasks/trigger/auto_kibo_pair_task.py": {
+      "sha256": "c09a650c0edd699595a5786d758159a09b3e68f320cc80a4ab9824d33320ece7",
+      "lines": 820
     }
   }
 }

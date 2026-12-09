@@ -1,8 +1,8 @@
 """战斗补丁的最小回归测试（不连游戏，用假 Combat/Task 驱动）。
 
-跑法：
-    cd <ok-ap working>
-    <ok-ap python>/python.exe -m unittest discover -s tests -v
+跑法（合并树，见 tools/run_tests.py）：
+    <ok-ap python>/python.exe tools/run_tests.py                  # 全量
+    <ok-ap python>/python.exe tools/run_tests.py test_combat_patches
 
 覆盖三处实机问题：
   1. 艾妮丝 E 被切换动画吃掉时，绝不能直接放 R（必须 E 确认成功才算有光印记）。

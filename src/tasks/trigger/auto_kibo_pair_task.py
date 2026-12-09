@@ -74,8 +74,6 @@ class KiboPairGameplayMixin:
             "_重置截图": True,
             # 「重置」后等新盘面出现的上限（秒）：新开一局有开局动画
             "_重开等待(秒)": 10.0,
-            # 盘面短暂消失（重开动画、切换镜头）时最多连续容忍几次再收手
-            "_盘面消失容忍次数": 12,
             "_奇波时长上限(秒)": 300.0,
             # 是否允许沿棋盘最外一圈绕行（多数连连看允许，实测不通过就关掉）
             "_允许绕外圈": True,
@@ -128,7 +126,7 @@ class KiboPairGameplayMixin:
     def _play_kibo_pair(self, hwnd):
         detector = self._kibo()
         budget = float(self.config.get("_奇波时长上限(秒)", 300.0))
-        max_resets = int(self.config.get("_最大重置次数", 20))
+        max_resets = int(self.config.get("_最大重置次数", 5))
         padding = 1 if self.config.get("_允许绕外圈", True) else 0
         limit = int(self.config.get("_一次规划上限(对)", 0))
 
@@ -589,7 +587,7 @@ class KiboPairGameplayMixin:
             ctypes.windll.user32.SetCursorPos(int(screen_x), int(screen_y))
             self._kibo_parked = (self._kibo_parked[0], (int(target_x), int(target_y)))
 
-            wait = max(0, int(self.config.get("_移开鼠标等待(毫秒)", 120))) / 1000
+            wait = max(0, int(self.config.get("_移开鼠标等待(毫秒)", 150))) / 1000
             if wait > 0:
                 self.sleep(wait)
         except Exception as exc:

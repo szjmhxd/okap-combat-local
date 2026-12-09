@@ -108,14 +108,9 @@ class KiboBoard:
     size: tuple = (0, 0)                            # 帧尺寸，用于比例换算
     panel: tuple = None                             # 底板包围盒 (x,y,w,h)，按牌拟合时为 None
 
-    def cell_box(self, cell):
-        return self.boxes.get(cell)
-
     @property
     def count(self):
         return len(self.cells)
-
-
 class KiboPairDetector:
     def __init__(self, threshold=0.55, margin=0.04, merge=0.30, min_cards=6,
                  cols=DEFAULT_COLS, rows=DEFAULT_ROWS):
@@ -183,32 +178,11 @@ class KiboPairDetector:
             return False
         return board.count >= 1 if board.panel is not None else board.count >= self.min_cards
 
-    def read_cells(self, frame, layout):
-        """按已知网格逐格检查（内部已不需要，保留给旧调用方）。"""
-        return self.read(frame, layout=layout)
-
-    def read(self, frame, layout=None, classify=True):
-        """识别一帧。
-
-        layout 给定时沿用它的格点（尺寸按当前帧等比缩放），只重新判空；
-        否则优先找底板算格点，实在找不到才退回按牌阵拟合。
-        """
+    def read(self, frame, classify=True):
+        """识别一帧：优先找底板算格点，找不到才退回按牌阵拟合。"""
         if frame is None or frame.ndim < 3:
             return None
         rgb = frame[:, :, :3]
-        height, width = rgb.shape[:2]
-
-        if layout is not None and layout.panel is not None and layout.size[0] > 0:
-            scale_x = width / layout.size[0]
-            scale_y = height / layout.size[1]
-            origin = (layout.origin[0] * scale_x, layout.origin[1] * scale_y)
-            pitch = (layout.pitch[0] * scale_x, layout.pitch[1] * scale_y)
-            panel = None
-            if layout.panel is not None:
-                px, py, pw, ph = layout.panel
-                panel = (px * scale_x, py * scale_y, pw * scale_x, ph * scale_y)
-            return self._read_grid(rgb, origin, pitch, layout.cols, layout.rows,
-                                   panel, classify)
 
         panel = self._find_panel(rgb)
         if panel is not None:
@@ -278,40 +252,6 @@ class KiboPairDetector:
             if score > best_score:
                 best, best_score = candidate, score
         return best
-
-    def _align(self, rgb, origin, pitch, cols, rows):
-        """用每张牌的实际中心微调格点（当前主流程不用，留作诊断）。
-
-        注意别用「格内亮像素总和最大」那一套：牌下沿有一圈几乎纯白的亮边，
-        会跟着牌一起进掩码，按面积投票反而会把格点往下拖 6px 并让图案分数崩掉。
-        """
-        mask = self._card_mask(rgb)
-        height, width = mask.shape[:2]
-        boxes = self._card_boxes(mask, width, height)
-        if not boxes:
-            return origin
-        residuals_x = []
-        residuals_y = []
-        for x, y, w, h in boxes:
-            center_x = x + w / 2
-            center_y = y + h / 2
-            col = round((center_x - origin[0]) / pitch[0])
-            row = round((center_y - origin[1]) / pitch[1])
-            if not (0 <= col < cols and 0 <= row < rows):
-                continue
-            dx = center_x - (origin[0] + col * pitch[0])
-            dy = center_y - (origin[1] + row * pitch[1])
-            if abs(dx) > 0.5 * pitch[0] or abs(dy) > 0.5 * pitch[1]:
-                continue
-            residuals_x.append(dx)
-            residuals_y.append(dy)
-        if not residuals_x:
-            return origin
-        shift_x = sorted(residuals_x)[len(residuals_x) // 2]
-        shift_y = sorted(residuals_y)[len(residuals_y) // 2]
-        shift_x = max(-6.0, min(6.0, shift_x))
-        shift_y = max(-6.0, min(6.0, shift_y))
-        return origin[0] + shift_x, origin[1] + shift_y
 
     def _read_grid(self, rgb, origin, pitch, cols, rows, panel, classify):
         mask = self._card_mask(rgb)

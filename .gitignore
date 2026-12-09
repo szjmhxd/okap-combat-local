@@ -2,3 +2,5 @@ __pycache__/
 *.pyc
 # 雷达采样产出（体积大，本地留存；需要备份时另行压缩归档）
 samples/
+# tools/run_tests.py 搭的合并测试树（官方 src + 覆盖层，可随时重建）
+_merged/

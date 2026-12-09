@@ -1,6 +1,6 @@
 """奇波好伙伴求解器单测（纯逻辑，不依赖 cv2 / ok 框架）。
 
-    python -m unittest tests.test_kibo_pair_solver -v
+    <ok-ap python>/python.exe tools/run_tests.py test_kibo_pair_solver -v
 """
 
 import unittest

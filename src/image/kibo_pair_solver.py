@@ -4,7 +4,7 @@
 折线不穿过任何未消除的牌；允许绕到棋盘最外圈一格。
 
 纯逻辑（只依赖标准库），不碰视觉与任务框架，便于单独单测：
-    python -m pytest tests/test_kibo_pair_solver.py
+    <ok-ap python>/python.exe tools/run_tests.py test_kibo_pair_solver
 """
 
 from collections import deque
@@ -29,7 +29,6 @@ def connect_turns(cells, start, end, outer, limit=2):
     if cells.get(start) != cells.get(end):
         return None
 
-    lo_x, lo_y, hi_x, hi_y = outer
     for allowed in range(limit + 1):
         result = _search(cells, start, end, outer, allowed)
         if result is not None:
