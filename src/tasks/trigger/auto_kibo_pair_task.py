@@ -16,6 +16,7 @@
 """
 
 import random
+import re
 import time
 from pathlib import Path
 
@@ -99,6 +100,10 @@ class KiboPairGameplayMixin:
         # 本局自适应出来的消除确认时长；None = 用配置值。
         # 同样别写 config：一局「点太快」就把全局间隔调大，之后每局都慢。
         self._kibo_settle = None
+        # 界面文字确认的节流缓存：(monotonic 时间戳, 结果)。
+        # 几何判据每帧轮询，OCR 是模型推理（几十毫秒），不能每帧跑。
+        self._kibo_ocr_cache = None
+        self._kibo_confirm_ttl = 0.4
 
     # ── 懒加载与采样 ────────────────────────────────────────
 
@@ -121,9 +126,51 @@ class KiboPairGameplayMixin:
         """卡帧判定用的采样：缩到 1/8，只看整体布局有没有变。"""
         return frame[::8, ::8, :3]
 
+    # ── 界面文字确认 ────────────────────────────────────────
+
+    def _kibo_text_confirm(self):
+        """几何判据通过后，再看一眼界面文字，确认真的在连连看里。
+
+        背景（2026-12-09 实测误判）：「编辑网格」界面的石台群是暖色大块，
+        被 _find_panel 当成假底板 → is_active 误报 True → 进玩法读出 0 张
+        → 「盘面已清空」→ 主循环 1~2 秒一轮地刷通知，根本停不下来。
+        真界面上左上「奇波好伙伴」标题、右下「剩余奇波」标签 OCR 置信度
+        1.0；误判界面两个区域都无识别结果（PP-OCRv6 离线实测）。
+
+        结果节流 _kibo_confirm_ttl 秒：主循环每 0.1s 轮询几何判据，命中
+        误判界面时不能每帧都烧一次 OCR。OCR 异常按「在局内」放行
+        （fail-open）：引擎故障不该把功能整个弄死，代价只是退回旧行为，
+        warning 日志可见。
+        """
+        now = time.monotonic()
+        cached = self._kibo_ocr_cache
+        if cached is not None and now - cached[0] < self._kibo_confirm_ttl:
+            return cached[1]
+        try:
+            # find_boxes_by_name 对 str 是全等匹配，只有正则走 re.search；
+            # 用子串正则才不怕识别文本带空格或异体字。两个锚点区域都含「奇波」。
+            anchor = re.compile("奇波")
+            hit = self.ocr(x=0.005, y=0.005, to_x=0.18, to_y=0.09, match=anchor) or \
+                self.ocr(x=0.75, y=0.78, to_x=0.97, to_y=0.95, match=anchor)
+            ok = bool(hit)
+        except Exception as e:
+            self.log_warning(f"奇波好伙伴：界面文字确认失败，按在局内处理（{e}）")
+            ok = True
+        self._kibo_ocr_cache = (now, ok)
+        if not ok:
+            self.log_debug(
+                "奇波好伙伴：几何判据通过但界面文字没命中，忽略本帧"
+                "（疑似编辑网格等其它界面）"
+            )
+        return ok
+
     # ── 主流程 ──────────────────────────────────────────────
 
     def _play_kibo_pair(self, hwnd):
+        # 界面文字确认放最前：没命中就直接退出，误判界面连模板都不加载、
+        # 状态栏不闪「正在消奇波」、也不进读盘循环。
+        if not self._kibo_text_confirm():
+            return
         detector = self._kibo()
         budget = float(self.config.get("_奇波时长上限(秒)", 300.0))
         max_resets = int(self.config.get("_最大重置次数", 5))
