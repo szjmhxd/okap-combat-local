@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-09 17:00:54",
+  "generated_at": "2026-12-09 17:04:58",
   "files": {
     "src/__init__.py": {
       "sha256": "0d07153f23510170f587b3b12931af821a867912d0288f8882ac3a77fb3e8c5a",
@@ -126,7 +126,7 @@
       "lines": 357
     },
     "src/image/kibo_pair_detector.py": {
-      "sha256": "d4926da00e4ec27dfed6abd33af50aec853a3229173f066687e5e4b84ca2dc63",
+      "sha256": "268463bc0bf007e527d60685a87f76c8e0871f0b8825dce23c0a025df6e5db0c",
       "lines": 418
     },
     "src/image/kibo_pair_solver.py": {

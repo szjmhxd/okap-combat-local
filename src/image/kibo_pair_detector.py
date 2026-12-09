@@ -198,7 +198,7 @@ class KiboPairDetector:
 
     @staticmethod
     def _find_panel(rgb):
-        """找木色底板：三通道差明显偏暖、面积占全屏 20% 以上的最大连通块。"""
+        """找木色底板：三通道差明显偏暖、面积占全屏 15% 以上的最大连通块。"""
         blue, green, red = cv2.split(rgb)
         red = red.astype(np.int16)
         green = green.astype(np.int16)
