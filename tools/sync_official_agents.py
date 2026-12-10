@@ -157,6 +157,7 @@ def main(argv: list[str]) -> int:
         )
         + "\n",
         encoding="utf-8",
+        newline="\n",
     )
 
     print(f"已更新快照：{SNAPSHOT.relative_to(ROOT)}")
