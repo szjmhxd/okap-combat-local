@@ -25,6 +25,15 @@ ASSETS = Path(__file__).resolve().parents[2] / "assets" / "kibo_pair"
 
 # 模板统一边长；与 tools/make_kibo_templates.py 保持一致
 TEMPLATE_SIZE = 48
+# 模板是在 1920 宽的参考帧上裁出来的，而采集分辨率可能是 2560x1440 / 3840x2160。
+# 格距、图标边长都按比例放大本身没错，但裁剪面里那圈固定 2px 的留白（见 SEARCH）
+# 不会跟着放大，缩到 52x52 之后图标相对模板就偏大了。
+# 实测同一帧、同一份模板：4K 原生只认出 9/18（分数 0.55~0.66，正好骑在阈值上），
+# 缩到 1920 宽后 18/18 全对（0.72~0.85）。所以入口统一缩到参考宽度，
+# 让分类器看到的始终是模板制作时的比例 —— 这是「高分辨率下认不全」的根因。
+REFERENCE_WIDTH = 1920
+# 已经接近参考宽度就不再重采样，免得本来就是 1920 宽的帧白糊一次
+REFERENCE_TOLERANCE = 8
 # 图标裁剪边长 / 格距：模板与运行时共用同一比例（44 / 78.5）
 ICON_RATIO = 0.56
 # 匹配时允许的平移像素（裁剪面比模板大 2*SEARCH）
@@ -179,10 +188,17 @@ class KiboPairDetector:
         return board.count >= 1 if board.panel is not None else board.count >= self.min_cards
 
     def read(self, frame, classify=True):
-        """识别一帧：优先找底板算格点，找不到才退回按牌阵拟合。"""
+        """识别一帧：优先找底板算格点，找不到才退回按牌阵拟合。
+
+        **坐标空间**：返回的盘面坐标一律在「缩放后的参考帧」里，
+        `board.size` 是参考帧尺寸而不是输入帧尺寸。任务层里点击、画框、
+        算棋盘范围本来就是拿 `board.size` 求比例的，不受影响；
+        只有「把框画回原始帧」这类操作（存档截图）需要按比例缩放，
+        见任务层 `_kibo_shot`。
+        """
         if frame is None or frame.ndim < 3:
             return None
-        rgb = frame[:, :, :3]
+        rgb = self._normalize_scale(frame[:, :, :3])
 
         panel = self._find_panel(rgb)
         if panel is not None:
@@ -193,6 +209,20 @@ class KiboPairDetector:
                 if classify else board
 
         return self._read_by_cards(rgb, classify)
+
+    @staticmethod
+    def _normalize_scale(rgb):
+        """把帧缩到模板制作时的参考宽度，保证分类看到的图标比例一致。
+
+        上采样用 INTER_CUBIC、下采样用 INTER_AREA：下采样必须抗锯齿，
+        否则 4K 的高频噪点会在 52x52 画布里糊成模板没见过的纹理。
+        """
+        height, width = rgb.shape[:2]
+        if abs(width - REFERENCE_WIDTH) <= REFERENCE_TOLERANCE:
+            return rgb
+        new_height = max(1, int(round(height * REFERENCE_WIDTH / width)))
+        interpolation = cv2.INTER_AREA if width > REFERENCE_WIDTH else cv2.INTER_CUBIC
+        return cv2.resize(rgb, (REFERENCE_WIDTH, new_height), interpolation=interpolation)
 
     # ── 网格读数 ────────────────────────────────────────────
 

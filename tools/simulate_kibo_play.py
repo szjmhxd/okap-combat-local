@@ -68,6 +68,10 @@ class FakeTask(KiboPairGameplayMixin):
         self._logs.append(message)
         print(f"  [{self._time:6.1f}s] {message}")
 
+    def log_warning(self, message, notify=False):
+        # 框架里 warn 和 info 分开记；模拟器只关心时序，合并打印即可
+        self.log_info(message, notify)
+
     def info_set(self, key, value):
         pass
 

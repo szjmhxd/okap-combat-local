@@ -64,6 +64,15 @@ class KiboPairGameplayMixin:
             "_未知重读间隔(秒)": 0.15,
             # 未知格占到这么多就认为这帧没参考价值：不拿它排计划，等画面稳定
             "_未知容忍比例": 0.35,
+            # 这一帧排不出对时，等游戏自己重排卡片、重新截图算几次。
+            # 游戏在「盘上已经没有能配对的图」时会自动打乱卡片位置，
+            # 所以「一开始算不出计划」不等于识别失效 —— 先等重排再算一次。
+            # 只等有限轮：等满仍没重排，说明盘上其实有对、是我们认错了，
+            # 交回原来的 no_pair / suspect / dead_end 判定，不会无限耗下去。
+            # 6 轮是因为「重排落定」要连续两帧读到同一个新盘面才认，
+            # 中间隔着重排动画，轮数少了会一直拍到卡片滑到一半的画面。
+            "_无解重读次数": 6,
+            "_无解重读间隔(秒)": 0.4,
             # 图案匹配阈值与「最佳/次佳」需要拉开的差距，低于此判为不认识
             "_识别阈值": 0.55,
             "_识别领先幅度": 0.04,
@@ -104,6 +113,9 @@ class KiboPairGameplayMixin:
         # 几何判据每帧轮询，OCR 是模型推理（几十毫秒），不能每帧跑。
         self._kibo_ocr_cache = None
         self._kibo_confirm_ttl = 0.4
+        # 「认得最全的那一帧」的原始画面：认不全停手时原样存档，
+        # 否则只有一行日志，事后根本分不清是「图案没模板」还是「这帧被遮了」。
+        self._kibo_last_frame = None
 
     # ── 懒加载与采样 ────────────────────────────────────────
 
@@ -214,6 +226,9 @@ class KiboPairGameplayMixin:
                             f"停下等人工确认｜残留 {self._kibo_dump(board)}",
                             notify=True,
                         )
+                        # 存下真正认不全的那一帧（原图 + 标注件）：
+                        # 只看日志没法判断是「图案没模板」还是「画面被遮/糊了」。
+                        self._kibo_shot("unknown", board, hwnd, frame=self._kibo_last_frame)
                         break
                     self.sleep(0.25)
                     continue
@@ -222,6 +237,27 @@ class KiboPairGameplayMixin:
                 bounds = grid_bounds(board.cols, board.rows, padding)
                 plan, left = plan_all(board.cells, bounds, blocked, limit=limit)
                 self._kibo_board = board
+
+                if not plan:
+                    # 游戏在「盘上已经没有能配对的图」时会自动重排卡片位置，
+                    # 所以先等它重排、重新截图算一次，别一排不出对就当识别失效停手。
+                    reread = self._kibo_wait_reshuffle(
+                        hwnd, board, blocked, limit, padding,
+                    )
+                    if reread is not None:
+                        # 卡片挪过位置了：blocked/failed 是按格子坐标记的，
+                        # 旧格子上现在摆的是别的牌，全部作废
+                        blocked.clear()
+                        failed.clear()
+                        board = reread
+                        self._kibo_board = board
+                        bounds = grid_bounds(board.cols, board.rows, padding)
+                        plan, left = plan_all(board.cells, bounds, blocked, limit=limit)
+                        if plan:
+                            self.log_info(
+                                f"奇波好伙伴：盘面被游戏重排，重新截图后排出 {len(plan)} 对"
+                                f"（剩 {board.count} 张，排不完 {len(left)} 张）"
+                            )
 
                 if not plan:
                     # 排不出任何一对，分三种情形处理，别一律点重置
@@ -354,14 +390,53 @@ class KiboPairGameplayMixin:
                 return board    # 盘面空了，不用再试
             unknown = self._kibo_unknowns(board)
             if unknown == 0:
+                self._kibo_last_frame = frame
                 return board
             if best is None or unknown < best_unknown:
                 best, best_unknown = board, unknown
+                self._kibo_last_frame = frame
         return best
 
     @staticmethod
     def _kibo_unknowns(board):
         return sum(1 for label in board.cells.values() if label < 0)
+
+    def _kibo_wait_reshuffle(self, hwnd, board, blocked, limit, padding):
+        """这一帧排不出对时，等游戏自己重排卡片，再重新截图算一次。
+
+        游戏在「盘上已经没有能配对的图」时会自动打乱卡片位置，所以
+        「一开始算不出计划」不等于识别失效 —— 直接按识别失效停手，
+        正好把游戏已经重排好的新盘面晾在那儿。这里等它重排、重新读一帧。
+
+        **必须连续两帧读到同一个新盘面才算数**：重排有动画，只截一帧很可能
+        拍到卡片滑到一半的画面，拿它去排计划会点错格子；更糟的是拿这种帧
+        去做「识别失效」判定，会把本来能打完的局直接停掉。
+
+        排不排得出计划交回调用方算 —— 重排之后必须先把按格子记的
+        「复核失败对」清掉，否则旧的 blocked 会挡住新位置上的好对。
+
+        Returns:
+            重排落定的新盘面；一直没重排、或一帧都没读到则返回 None，
+            调用方拿到 None 就走原来的 no_pair / suspect / dead_end 判定。
+        """
+        rounds = max(1, int(self.config.get("_无解重读次数", 6)))
+        gap = max(0.0, float(self.config.get("_无解重读间隔(秒)", 0.4)))
+        changed = None
+        for _ in range(rounds):
+            self.sleep(gap)
+            fresh = self._kibo_read(hwnd)
+            if fresh is None or fresh.count <= 0:
+                # 这帧一张牌都没读到（动画/闪光），不能当结果，接着等
+                continue
+            if fresh.cells == board.cells:
+                changed = None      # 又回到原盘面：重排还没开始，或刚才只是抖动
+                continue
+            if changed is not None and fresh.cells == changed.cells:
+                return fresh        # 连续两帧一致 = 重排落定
+            changed = fresh
+        # 等满轮数：看到过变化但没等到确认帧 —— 认了，
+        # 拿它总比拿已经过期的原盘面去判「识别失效」强。
+        return changed
 
     def _kibo_run_plan(self, hwnd, board, plan, blocked, failed):
         """按计划连续点完一批。
@@ -743,8 +818,17 @@ class KiboPairGameplayMixin:
             if board is None or board.size[0] <= 0:
                 return str(raw_path)
             marked = image.copy()
+            # 盘面坐标在识别器的参考帧里（见 kibo_pair_detector.REFERENCE_WIDTH），
+            # 存档的却是采集原分辨率的原图，画框前得按比例缩回去 ——
+            # 否则 4K 截图上整框会缩在左上角一小块，标注件直接作废。
+            fw, fh = board.size
+            if fw <= 0 or fh <= 0:
+                return str(raw_path)
+            scale_x = image.shape[1] / fw
+            scale_y = image.shape[0] / fh
             for cell, box in board.boxes.items():
                 x, y, w, h = box
+                x, y, w, h = x * scale_x, y * scale_y, w * scale_x, h * scale_y
                 label = board.cells.get(cell, -1)
                 # 认不出的格标红写 ?、认出来的标绿写类别号
                 color = (0, 0, 255) if label < 0 else (0, 150, 0)
@@ -836,13 +920,18 @@ class KiboPairGameplayMixin:
 
         未知格单独计数，不再逐个印 `?`：一帧 49 张全认不出时，原来会打一整行
         没人看得懂的坐标，看不出「这帧根本不能用」。
+        但只剩个位数时必须把坐标和分数写出来 —— 有了坐标才能跟原图对位，
+        有了分数才能分辨「差一点过阈值（0.5x）」还是「完全不是一回事（0.1x）」。
         """
         items = sorted(board.cells.items(), key=lambda kv: (kv[0][1], kv[0][0]))
         known = [f"{cell}{label}" for cell, label in items if label >= 0]
-        unknown = sum(1 for _, label in items if label < 0)
+        unknown = [
+            f"{cell}?{board.scores.get(cell, 0.0):.2f}"
+            for cell, label in items if label < 0
+        ]
         head = f"{board.count} 张"
         if unknown:
-            head += f"（其中 {unknown} 张不认识）"
+            head += f"（其中 {len(unknown)} 张不认识 {' '.join(unknown)}）"
         return f"{head}：{' '.join(known)}" if known else f"{head}：一张都没认出来"
 
     def _kibo_draw(self, board, move=None, full=False):
