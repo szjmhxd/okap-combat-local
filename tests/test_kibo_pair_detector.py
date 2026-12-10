@@ -85,6 +85,26 @@ class KiboDetectorTest(unittest.TestCase):
         self.assertIsNone(self.detector.read(frame))
         self.assertFalse(self.detector.is_active(frame))
 
+    def test_last_two_same_type_both_recognized(self):
+        """4K 帧缩到 1920 后图标偏右 1~2px，旧裁剪会把左边那张判成 ?。
+
+        线上原样（2026-12-11 00:18）：盘上只剩两张一模一样的牌、左右相邻，
+        左边那张只拿到 0.50 分 → `?` → 排不出对 → 停手，一局白打。
+        卡面图案并不居中，而 _detail 是高通滤波，偏 1px 分数就从 0.78 掉到 0.50；
+        扫描（SWEEP_RADIUS）本来就该把这种「差一点点」的救回来。
+        """
+        frame = load("kibo_last2_4k.jpg")
+        strict = KiboPairDetector(sweep=0).read(frame)
+        self.assertEqual(strict.count, 2)
+        # 关掉扫描时能复现那个 ?（分数贴着阈值）
+        self.assertEqual([lab for lab in strict.cells.values() if lab < 0], [-1])
+
+        board = KiboPairDetector(sweep=2).read(frame)
+        self.assertEqual(board.count, 2)
+        self.assertEqual([lab for lab in board.cells.values() if lab < 0], [])
+        # 两张是同一个图案 —— 这正是「能连成一对」的前提
+        self.assertEqual(len(set(board.cells.values())), 1)
+
     def test_grid_is_stable_after_erase(self):
         """擦掉一对牌后，(列,行) 编号必须保持不变 —— 复核和拉黑都依赖它。"""
         frame = load("kibo_tail.jpg")

@@ -39,6 +39,19 @@ ICON_RATIO = 0.56
 # 匹配时允许的平移像素（裁剪面比模板大 2*SEARCH）
 # 2 足够吸收不同关卡间 1~2px 的格点漂移，再大就削弱相似图案的区分度
 SEARCH = 2
+# 认不准时在格心附近再扫几像素取最高分（0 = 不扫）。
+# 卡面图案并不严格居中：4K 帧缩到 1920 后实测偏右 1~2px，而 _detail 是高通滤波，
+# 偏 1px 分数就从 0.78 掉到 0.50——正好骑在 0.55 阈值下，于是同一局里那张牌
+# 永远判成「认不出」（表现为「剩两张一模一样的牌，却有一张打不出去」）。
+# 只在中心分数不够高时才扫，满盘时每格仍是一次匹配，不拖慢。
+SWEEP_RADIUS = 2
+# 中心分数低于「阈值 + 该值」才启动扫描
+SWEEP_TRIGGER = 0.12
+# 扫出来的分数要比中心高这么多才采信，避免为了凑分扫出一个错标签
+SWEEP_GAIN = 0.06
+# 每帧最多给多少格做扫描：消除动画期间整盘都可能认不出，
+# 52 格全扫最贵要 0.8s，不如把这预算花在「只差一点点」的那几张上
+SWEEP_BUDGET = 12
 # 卡片边长 / 格距
 CARD_RATIO = 0.90
 # 格内「亮而淡」像素占比达到此值即认为有牌
@@ -122,13 +135,15 @@ class KiboBoard:
         return len(self.cells)
 class KiboPairDetector:
     def __init__(self, threshold=0.55, margin=0.04, merge=0.30, min_cards=6,
-                 cols=DEFAULT_COLS, rows=DEFAULT_ROWS):
+                 cols=DEFAULT_COLS, rows=DEFAULT_ROWS, sweep=SWEEP_RADIUS):
         self.threshold = threshold
         self.margin = margin
         self.merge = merge
         self.min_cards = min_cards   # 只在「看不到底板、退回按牌拟合」时用作门槛
         self.cols = cols
         self.rows = rows
+        self.sweep = max(0, int(sweep))
+        self._sweep_left = 0         # 本帧还剩几次扫描额度，read() 开头重置
         self.templates = []      # [(label, np.ndarray)]
         self.groups = []         # 合并后的分组，便于日志排查
         self._load_templates()
@@ -199,6 +214,9 @@ class KiboPairDetector:
         if frame is None or frame.ndim < 3:
             return None
         rgb = self._normalize_scale(frame[:, :, :3])
+        # 扫描额度每帧重置：一帧里能「多扫几像素」救回来的格子有限，
+        # 动画期整盘糊掉时不做无谓的 52 格 × 25 次匹配
+        self._sweep_left = SWEEP_BUDGET
 
         panel = self._find_panel(rgb)
         if panel is not None:
@@ -419,30 +437,65 @@ class KiboPairDetector:
         连通域包围盒在宽高各有 1~2px 抖动，按包围盒内缩会让图标整体偏移，
         分数从 0.8 掉到 0.5。固定边长后再允许 ±1px 平移（模板 48 放在 50 画布上），
         实测同一张图稳定在 0.7 以上。
+
+        但「固定边长」还有一层没盖住：**图案本身在卡面里并不居中**。
+        4K 帧缩到 1920 后实测偏右 1~2px，而 `_detail` 是高通滤波，1px 就能让
+        分数从 0.78 掉到 0.50，于是一整局里那张牌永远是 `?`
+        （线上表现：剩最后两张一模一样的牌，却有一张怎么也不点）。
+        所以中心分数不够高时，再在格心周围扫 `SWEEP_RADIUS` 像素取最高分；
+        满盘认得很准时不走这条路，每格仍是一次匹配。
         """
         if not self.templates:
             return -1, 0.0
         x, y, w, h = box
-        center_x = x + w / 2
-        center_y = y + h / 2
         side = max(8, int(icon_side) + 2 * SEARCH)
-        x1 = int(round(center_x - side / 2))
-        y1 = int(round(center_y - side / 2))
-        icon = rgb[y1:y1 + side, x1:x1 + side]
-        if icon.shape[0] != side or icon.shape[1] != side:
-            return -1, 0.0
+        base_x = int(round(x + w / 2 - side / 2))
+        base_y = int(round(y + h / 2 - side / 2))
         canvas = TEMPLATE_SIZE + 2 * SEARCH
-        gray = cv2.cvtColor(icon, cv2.COLOR_BGR2GRAY)
-        gray = cv2.resize(gray, (canvas, canvas), interpolation=cv2.INTER_AREA)
-        detail = _detail(gray)
 
-        scored = [
-            (float(cv2.matchTemplate(detail, template, cv2.TM_CCOEFF_NORMED).max()), label)
-            for label, template in self.templates
-        ]
-        best_score, best_label = max(scored)
+        def scored(dx, dy):
+            """按偏移裁一格，返回 [(分数, label)]；越界返回 None。"""
+            x1, y1 = base_x + dx, base_y + dy
+            icon = rgb[y1:y1 + side, x1:x1 + side]
+            if icon.shape[0] != side or icon.shape[1] != side:
+                return None
+            gray = cv2.cvtColor(icon, cv2.COLOR_BGR2GRAY)
+            gray = cv2.resize(gray, (canvas, canvas), interpolation=cv2.INTER_AREA)
+            detail = _detail(gray)
+            return [
+                (float(cv2.matchTemplate(detail, template, cv2.TM_CCOEFF_NORMED).max()), label)
+                for label, template in self.templates
+            ]
+
+        center = scored(0, 0)
+        if center is None:
+            return -1, 0.0
+        best_score, best_label = max(center)
         # 领先幅度要和「其它图案」比，同图案的其它模板分数不算竞争者
-        other_score = max((score for score, label in scored if label != best_label), default=-1.0)
+        other_score = max((score for score, label in center if label != best_label), default=-1.0)
+
+        # 认得很准就直接返回；只有「分数贴着阈值」或「两类咬得很近」才值得扫
+        decided = (best_score >= self.threshold + SWEEP_TRIGGER
+                   and best_score - other_score >= self.margin * 2)
+        if not decided and self.sweep and self._sweep_left > 0:
+            self._sweep_left -= 1
+            floor = self.threshold + SWEEP_TRIGGER
+            for dy in range(-self.sweep, self.sweep + 1):
+                for dx in range(-self.sweep, self.sweep + 1):
+                    if dx == 0 and dy == 0:
+                        continue
+                    got = scored(dx, dy)
+                    if got is None:
+                        continue
+                    score, label = max(got)
+                    # 只采信「明显更好、且自己就够格」的偏移，别为凑分扫出错标签
+                    if score <= best_score + SWEEP_GAIN or score < floor:
+                        continue
+                    other = max((s for s, l in got if l != label), default=-1.0)
+                    if score - other < self.margin:
+                        continue
+                    best_score, best_label, other_score = score, label, other
+
         if best_score < self.threshold or best_score - other_score < self.margin:
             return -1, best_score
         return best_label, best_score

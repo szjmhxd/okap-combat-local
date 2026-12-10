@@ -77,6 +77,16 @@ class KiboPairGameplayMixin:
             "_识别阈值": 0.55,
             "_识别领先幅度": 0.04,
             "_同型模板合并阈值": 0.30,
+            # 认不准时在格心周围再扫几像素（0 = 不扫）。
+            # 卡面图案不严格居中，1~2px 偏差就能让分数从 0.78 掉到 0.50，
+            # 于是那张牌整局都是 `?`（「剩两张一样的牌却有一张不点」）。
+            "_识别扫描半径": 2,
+            # 盘上只剩这么多张时改成「一对一对」重读再点：残局时游戏会把
+            # 剩下的牌挪到一起（实测会挤成 2×2），一次性排好的坐标可能已经作废。
+            "_末段重读张数": 8,
+            # 只剩 2 张时直接连：牌是成对出现的，这两张必然同图案，
+            # 哪怕有一张没认出来也不该把整局晾在这儿。0 = 关。
+            "_末段直连": True,
             # 无解时点「重置」的上限，防止识别失效后无限重开。
             # 「重置」= 新开一局（整张牌面换新），不是刷新当前盘，用起来要有度。
             "_最大重置次数": 5,
@@ -127,6 +137,7 @@ class KiboPairGameplayMixin:
                 merge=float(self.config.get("_同型模板合并阈值", 0.30)),
                 cols=int(self.config.get("_棋盘列数", 10)),
                 rows=int(self.config.get("_棋盘行数", 8)),
+                sweep=int(self.config.get("_识别扫描半径", 2)),
             )
             self.log_info(
                 f"奇波好伙伴：载入 {len(self._kibo_detector.templates)} 种图案模板，"
@@ -200,6 +211,7 @@ class KiboPairGameplayMixin:
         self._kibo_bg_miss = 0
         self._kibo_click_ok = False
         self._kibo_settle = None
+        self._kibo_last_tries = 0      # 「只剩两张直接连」试了几次
         self.info_set("current task", self.tr("正在消奇波"))
         try:
             while self.active_time() - started < budget:
@@ -216,9 +228,11 @@ class KiboPairGameplayMixin:
 
                 # 认得太少：多半是刚消完牌、整盘还在放消除动画/闪光，
                 # 这时候硬点会用一张残缺的盘面乱点。等画面稳定再排。
+                # 只剩 2 张时不看这个比例：1/2 = 50% 必然超线，
+                # 而这两张按规则就是一对，交给下面的「末段直连」处理。
                 tolerance = float(self.config.get("_未知容忍比例", 0.35))
                 unknown = self._kibo_unknowns(board)
-                if unknown > 0 and unknown / board.count > tolerance:
+                if unknown > 0 and board.count > 2 and unknown / board.count > tolerance:
                     blurry += 1
                     if blurry >= 5:
                         self.log_info(
@@ -234,15 +248,26 @@ class KiboPairGameplayMixin:
                     continue
                 blurry = 0
 
+                # 只剩 2 张：不管认没认出来，这两张按规则就是一对，直接连
+                if self._kibo_last_pair(hwnd, board):
+                    self.sleep(max(0.0, float(self.config.get("_消除确认时长(秒)", 0.12))))
+                    continue
+
                 bounds = grid_bounds(board.cols, board.rows, padding)
-                plan, left = plan_all(board.cells, bounds, blocked, limit=limit)
+                # 残局（牌少）时一对一对来：游戏会把剩下的牌挪到一起，
+                # 一次排好几对的坐标很可能在点第二对时已经失效。
+                planning = limit
+                last_n = int(self.config.get("_末段重读张数", 8))
+                if planning <= 0 and last_n > 0 and board.count <= last_n:
+                    planning = 1
+                plan, left = plan_all(board.cells, bounds, blocked, limit=planning)
                 self._kibo_board = board
 
                 if not plan:
                     # 游戏在「盘上已经没有能配对的图」时会自动重排卡片位置，
                     # 所以先等它重排、重新截图算一次，别一排不出对就当识别失效停手。
                     reread = self._kibo_wait_reshuffle(
-                        hwnd, board, blocked, limit, padding,
+                        hwnd, board, blocked, planning, padding,
                     )
                     if reread is not None:
                         # 卡片挪过位置了：blocked/failed 是按格子坐标记的，
@@ -252,7 +277,7 @@ class KiboPairGameplayMixin:
                         board = reread
                         self._kibo_board = board
                         bounds = grid_bounds(board.cols, board.rows, padding)
-                        plan, left = plan_all(board.cells, bounds, blocked, limit=limit)
+                        plan, left = plan_all(board.cells, bounds, blocked, limit=planning)
                         if plan:
                             self.log_info(
                                 f"奇波好伙伴：盘面被游戏重排，重新截图后排出 {len(plan)} 对"
@@ -437,6 +462,41 @@ class KiboPairGameplayMixin:
         # 等满轮数：看到过变化但没等到确认帧 —— 认了，
         # 拿它总比拿已经过期的原盘面去判「识别失效」强。
         return changed
+
+    def _kibo_last_pair(self, hwnd, board):
+        """只剩 2 张时直接连：牌是成对出现的，这两张必然同图案。
+
+        实测线上最后一局就卡在这里：盘上剩两张一模一样的牌、左右相邻，
+        但左边那张因为卡面图案偏右 1~2px 只拿到 0.50 分 → 判成 `?` →
+        排不出对 → 等重排（游戏不会重排，因为盘上「明明还有对」）→
+        连续 5 帧认不全停手，一局白打。既然规则上这两张必然同型，
+        只要位置上能连通就直接点，不用等认出图案。
+
+        Returns:
+            真点了返回 True；不是 2 张、连通不了、或开关关掉返回 False。
+        """
+        if board.count != 2 or not self.config.get("_末段直连", True):
+            return False
+        # 连不上就别死磕：最多试 3 次，仍剩 2 张就交回正常判定（会存档停手）
+        if self._kibo_last_tries >= 3:
+            return False
+        cells = {cell: 0 for cell in board.cells}   # 两张强制同型再交给求解器
+        padding = 1 if self.config.get("_允许绕外圈", True) else 0
+        plan, _ = plan_all(cells, grid_bounds(board.cols, board.rows, padding), limit=1)
+        if not plan:
+            return False    # 中间被挡死，交回原来的判定流程
+        first, second, turns = plan[0]
+        if not self._can_input(hwnd):
+            return True
+        self.info_set("current task", self.tr("消奇波 最后两张"))
+        self.log_info(f"奇波好伙伴：只剩 2 张，直接连 {first}↔{second}·{turns}折")
+        self._kibo_last_tries += 1
+        self._kibo_click(hwnd, board, first)
+        low = max(0.0, float(self.config.get("_两击间隔下限(毫秒)", 250)) / 1000)
+        high = max(low, float(self.config.get("_两击间隔上限(毫秒)", 600)) / 1000)
+        self.sleep(random.uniform(low, high))
+        self._kibo_click(hwnd, board, second)
+        return True
 
     def _kibo_run_plan(self, hwnd, board, plan, blocked, failed):
         """按计划连续点完一批。
