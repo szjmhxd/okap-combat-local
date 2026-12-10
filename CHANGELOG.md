@@ -8,6 +8,40 @@
 
 ---
 
+## 2026-12-11 · 官方升 v0.10.2 冲掉接入点 → 做「更新后自动补回」钩子
+
+**现象**（用户截图）：升到 v0.10.2 后，「自动小游戏」面板只剩祖赞卡之梯 / 音游 / 宝箱开锁，
+没有奇波好伙伴；描述文案也退回官方原文。
+
+**实测结论**：官方更新**只覆盖同名文件、不删私有新增**——
+
+| 对象 | 升级后 |
+|---|---|
+| 三个 kibo py + `assets/kibo_pair/` | 还在（mtime 仍是 12-10 22:16） |
+| `auto_minigame_task.py` | 整份覆盖，`grep 奇波` = 0，五条锚点全没 |
+| `configs/AutoMinigameTask.json` | 整份覆盖，开关与 30 个参数键全没 |
+
+v0.10.2 里五条锚点仍**全部原样命中**，结构未变。
+
+**改动**
+
+1. **payload**：`python/Lib/site-packages/kibo_payload/`（三个 py + 28 张模板 +
+   `anchors.json` + `defaults.json` + `kibo_autopatch.py`）。更新只动 `working/`，这份能长期存活。
+2. **启动钩子**：`site-packages/sitecustomize.py` → `kibo_autopatch.install(working)`。
+   三样都齐就毫秒级返回；缺文件/锚点/配置才动手，日志写 `working/logs/kibo_autopatch.log`。
+   逐条 try/except，失败也不影响 ok-ap 启动。
+3. **`tools/install_kibo.py` 重写**：一条命令铺 payload + 装钩子 + 立刻补一遍 working；
+   新增 `--repair`（只补 working）、`--no-hook`（不装钩子）。
+4. **锚点备份按版本分开**：`auto_minigame_task.py.okap-orig-<版本>`，回退不会拿旧版本文件盖回去。
+
+**验证**：v0.10.2 真解释器导入成功、`games` 含「奇波好伙伴」；已安装副本跑样本 52 张 / 26 对 / 0 未知；
+**模拟官方更新**（还原官方调度文件 + 删 5 个配置键）后，下次解释器启动即自动补回，
+日志 `00:04:08 [CONFIG] 补 5 个键 === 自动补装完成：5 处改动 ===`；安装器重跑 0 改动。
+
+**未验证**：v0.10.2 实机进局判定、重置按钮位置、棋盘尺寸。
+
+---
+
 ## 2026-12-10 · 重装 okap 后迁到 v0.10.1 + 回收旧运行目录里未入库的改动
 
 **现象**：okap 重装，旧安装 `AzurPromilia/ok-ap/data/apps/ok-ap` 被卸载（`main.py`、
@@ -24,7 +58,7 @@
    回放到 v0.10.1 会因 `Combat.__init__` 缺 `flash_settings` 直接 TypeError。
 3. **装进 v0.10.1**：`working/` 补齐三个文件与模板，`auto_minigame_task.py` 打了五处锚点
    （import、类与 `games`、`_init_kibo_pair()`、运行分支、描述），配置补 31 键且不覆盖已存值。
-4. **文档**：新增 `docs/kibo_install_v0.10.1.md`（背景、内容、为什么不全量还原、操作、验证、回退、注意事项）。
+4. **文档**：新增 `docs/kibo_install.md`（背景、内容、为什么不全量还原、操作、验证、回退、注意事项）。
 
 **验证**：`py_compile` 全过；真解释器导入 `AutoMinigameTask` 成功且 `games` 含「奇波好伙伴」；
 用**已安装副本**跑真实样本：满盘 52 张 / 8 类 / 未知 0 / 26 对 / 110ms，残局 8 张 4 对、末 2 张 1 对；
