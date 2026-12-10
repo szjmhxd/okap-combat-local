@@ -4,8 +4,9 @@
 - 单文件实现，不改官方源码、不改战斗方案。删除本文件即完全移除（步骤见 docs/combat_diag.md）。
 - 本任务只承载设置：``should_trigger`` / ``trigger`` / ``run`` 恒不执行，
   不需要在任务页里「启用」它，改设置即时生效（线程每 0.1s 读一次 config）。
-- 一个守护线程负责：每秒算一次盾徽数值、记录盾徽窗口开合、按间隔截图，
-  并在 ``AutoCombatTask.send_key`` 上包一层探针，把每一次 F 都记下来。
+- 一个守护线程负责：按间隔算盾徽数值（默认 0.1s）、记录盾徽窗口开合、按间隔截图，
+  可选地在官方漏判时兜底按 F，并在 ``AutoCombatTask.send_key`` 上包一层探针，
+  把每一次 F 都记下来。
 - 文本日志走模块 logger，落在 ``logs/ok-script.log``，统一前缀 ``[okap-diag]``。
 """
 
@@ -35,17 +36,21 @@ TAG = "[okap-diag]"
 # ── 设置项（键名即任务设置面板里的显示名） ─────────────────────────────
 LOG_KEY = "战斗诊断日志"
 SHOT_KEY = "战斗截图"
+LOG_INTERVAL_KEY = "日志间隔 (秒)"
 INTERVAL_KEY = "截图间隔 (秒)"
+FALLBACK_KEY = "破盾兜底按F"
 KEEP_KEY = "截图保留场次"
 
 DEFAULT_LOG = True
 DEFAULT_SHOT = True
-DEFAULT_INTERVAL = 1.0
+DEFAULT_LOG_INTERVAL = 0.1
+DEFAULT_INTERVAL = 0.1
+DEFAULT_FALLBACK = False
 DEFAULT_KEEP = 5
 
 # ── 采集参数 ────────────────────────────────────────────────────────
-TICK = 0.1  # 监视线程节拍（秒）
-METRIC_INTERVAL = 1.0  # 盾徽数值日志间隔（秒）
+TICK = 0.05  # 监视线程节拍（秒），要比最小间隔 0.05 更快才跟得上
+MIN_INTERVAL = 0.05  # 日志/截图间隔下限（秒）
 STALE_FRAME = 2.0  # 帧超过这么久没更新就当它过期，不截图
 SESSION_GAP = 15.0  # 脱战这么久之后再截图就另起一个目录
 SHOT_WIDTH = 1280  # 截图统一缩到这个宽度，控制体积
@@ -152,7 +157,9 @@ class _CombatDiag:
         logger.info(
             f"{TAG} 战斗诊断已启动：日志={self._bool(LOG_KEY, DEFAULT_LOG)}"
             f" 截图={self._bool(SHOT_KEY, DEFAULT_SHOT)}"
-            f" 间隔={self._num(INTERVAL_KEY, DEFAULT_INTERVAL):.1f}s"
+            f" 日志间隔={self._num(LOG_INTERVAL_KEY, DEFAULT_LOG_INTERVAL):.2f}s"
+            f" 截图间隔={self._num(INTERVAL_KEY, DEFAULT_INTERVAL):.2f}s"
+            f" 兜底F={self._bool(FALLBACK_KEY, DEFAULT_FALLBACK)}"
             f" 保留={int(self._num(KEEP_KEY, DEFAULT_KEEP))} 场"
         )
 
@@ -297,6 +304,7 @@ class _CombatDiag:
 
         log_on = self._bool(LOG_KEY, DEFAULT_LOG)
         shot_on = self._bool(SHOT_KEY, DEFAULT_SHOT)
+        fallback_on = self._bool(FALLBACK_KEY, DEFAULT_FALLBACK)
         now = time.monotonic()
         active = bool(getattr(state, "active", False))
 
@@ -310,6 +318,7 @@ class _CombatDiag:
         boss = getattr(state, "boss", None)
         can_break = bool(getattr(boss, "can_break_shield", False)) if boss is not None else False
         broken = bool(getattr(boss, "broken", False)) if boss is not None else False
+        present = bool(getattr(boss, "present", False)) if boss is not None else False
         window = hud and can_break
 
         if window != self._last_window:
@@ -321,11 +330,20 @@ class _CombatDiag:
         elif not log_on and self._presses:
             self._presses.clear()
 
-        if log_on and now - self._last_metric >= METRIC_INTERVAL:
-            self._last_metric = now
-            self._log_metrics(state, hud, can_break, broken)
+        # 兜底按 F：官方在「首领血条缺失」时判 can_break_shield=False（present=0），
+        # 盾徽实际在场也不按——这里只要 HUD 在、盾徽亮、没破过盾，就自己按一次。
+        if fallback_on and hud and not can_break and not broken:
+            self._fallback_break(state, log_on)
 
-        if shot_on and now - self._last_shot >= max(0.5, self._num(INTERVAL_KEY, DEFAULT_INTERVAL)):
+        if log_on and now - self._last_metric >= max(
+            MIN_INTERVAL, self._num(LOG_INTERVAL_KEY, DEFAULT_LOG_INTERVAL)
+        ):
+            self._last_metric = now
+            self._log_metrics(state, hud, can_break, broken, present)
+
+        if shot_on and now - self._last_shot >= max(
+            MIN_INTERVAL, self._num(INTERVAL_KEY, DEFAULT_INTERVAL)
+        ):
             frame = self._frame()
             if frame is not None:
                 self._last_shot = now
@@ -403,7 +421,36 @@ class _CombatDiag:
                 f"hud={int(hud)} boss={int(can_break)} broken={int(broken)}"
             )
 
-    def _log_metrics(self, state, hud: bool, can_break: bool, broken: bool) -> None:
+    def _fallback_break(self, state, log_on: bool) -> None:
+        """官方漏判时兜底按 F。
+
+        官方 ``Combat.try_break_shield`` 第一道 if 是 ``state.boss.can_break_shield``，
+        而首领血条缺失时 ``read_boss_state`` 直接短路返回全 False，盾徽再亮也不按。
+        这里复用官方同一把 ``input_lock`` 与 0.35s 节流（共享 ``_last_break_press``），
+        保证和官方按 F 不会互相打架；识别用官方 ``_shield_prompt``，避免两套阈值。
+        """
+        combat = getattr(self._combat_task, "combat", None)
+        if combat is None:
+            return
+        frame = self._frame()
+        if frame is None:
+            return
+        try:
+            if not _shield_prompt(frame):
+                return
+            now = self._clock.active_time() if self._clock is not None else time.monotonic()
+            if now - combat._last_break_press < BREAK_PRESS_INTERVAL:
+                return
+            with combat.input_lock:
+                combat._last_break_press = now
+                self._combat_task.send_key("f")
+        except Exception:
+            logger.debug(f"{TAG} 兜底按 F 失败", exc_info=True)
+            return
+        if log_on:
+            logger.info(f"{TAG} 兜底按 F t={self._combat_t(state):.2f}s（官方判定未按，自行补按）")
+
+    def _log_metrics(self, state, hud: bool, can_break: bool, broken: bool, present: bool) -> None:
         frame = self._frame()
         if frame is None:
             return
@@ -420,7 +467,7 @@ class _CombatDiag:
             warn = " ⚠ 数值达标但官方判定未按"
         logger.info(
             f"{TAG} shield t={self._combat_t(state):.2f}s hit={int(hit)} hud={int(hud)} "
-            f"boss={int(can_break)} broken={int(broken)} "
+            f"present={int(present)} boss={int(can_break)} broken={int(broken)} "
             f"gold={gold:.2f}(≥{GOLD_MIN}) bright={bright:.2f}(≥{BRIGHT_MIN}) "
             f"strokes={strokes:.0f}(>{STROKE_MIN:.0f}) gap={gap:.0f}(>{GAP_MIN:.0f}){warn}"
         )
@@ -504,21 +551,26 @@ class OkapCombatDiagTask(BaseGameTask, TriggerTask):
             {
                 LOG_KEY: DEFAULT_LOG,
                 SHOT_KEY: DEFAULT_SHOT,
+                LOG_INTERVAL_KEY: DEFAULT_LOG_INTERVAL,
                 INTERVAL_KEY: DEFAULT_INTERVAL,
+                FALLBACK_KEY: DEFAULT_FALLBACK,
                 KEEP_KEY: DEFAULT_KEEP,
             }
         )
         self.config_description.update(
             {
-                LOG_KEY: "盾徽窗口开合、每一次 F 按下、每秒盾徽数值（gold/bright/strokes/gap 与官方阈值）写入 logs/ok-script.log，前缀 [okap-diag]。",
+                LOG_KEY: "盾徽窗口开合、每一次 F 按下、盾徽数值（present/hit/gold/bright/strokes/gap 与官方阈值）写入 logs/ok-script.log，前缀 [okap-diag]。",
                 SHOT_KEY: "按下面的间隔把战斗帧存成 1280 宽 JPEG 到 screenshots/combat/，盾窗开启时另存一张盾徽区域 PNG。",
-                INTERVAL_KEY: "截图间隔（秒）。1 表示每秒一张；调大可显著减少磁盘占用。",
+                LOG_INTERVAL_KEY: "盾徽数值日志间隔（秒），最小 0.05；默认 0.1，为之后红闪/黄闪判断留数据。",
+                INTERVAL_KEY: "截图间隔（秒），最小 0.05；默认 0.1。注意 0.1s 一张约 160MB/场，磁盘吃紧就调大。",
+                FALLBACK_KEY: "官方在首领血条缺失时判不了破盾（present=0 盾徽亮也不按 F），开启后由诊断线程识别盾徽并兜底按 F（与官方共用 0.35s 节流）。先关着看一轮日志确认 present=0 再打开。",
                 KEEP_KEY: "只保留最近这么多场截图目录，更早的自动删除，防止磁盘被占满。",
             }
         )
         self.config_type.update(
             {
-                INTERVAL_KEY: {"min": 0.5, "max": 60.0, "step": 0.5},
+                LOG_INTERVAL_KEY: {"min": 0.05, "max": 60.0, "step": 0.05},
+                INTERVAL_KEY: {"min": 0.05, "max": 60.0, "step": 0.05},
                 KEEP_KEY: {"min": 1, "max": 50, "step": 1},
             }
         )
