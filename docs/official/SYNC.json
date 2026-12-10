@@ -1,0 +1,9 @@
+{
+  "upstream": "longer-sausage/ok-ap",
+  "branch": "main",
+  "path": "AGENTS.md",
+  "sha": "a48580e1b40d7fcf973d1e55233cb7f73fd9d6f8",
+  "size": 12685,
+  "fetched_at": "2026-12-11T01:34:35+08:00",
+  "note": "官方原文快照，只由 tools/sync_official_agents.py 更新，勿手改"
+}
