@@ -2,6 +2,9 @@
 
 面向 review 的四件事：**进入判定怎么防误触发**、**方块标定靠什么实现**、**连连看点击逻辑怎么算**、**各需要什么环境、对机器有什么要求**。
 
+> 安装 / 迁移（重装 okap、官方升级冲掉 `working/` 之后怎么装回去）见
+> [`docs/kibo_install_v0.10.1.md`](kibo_install_v0.10.1.md)，一条命令：`python tools/install_kibo.py`。
+
 文中性能数字除标注「推算」外，都是在本机（Windows / 游戏窗口 1920×1080）用 `tools/bench_kibo.py`
 真实测出来的，重复跑 3 次取区间：
 

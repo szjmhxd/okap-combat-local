@@ -39,6 +39,7 @@ ok-ap 本地战斗逻辑备份。用于在 ok-ap 官方自动更新（`AUTO_UPDA
 | `src/tasks/trigger/auto_kibo_pair_task.py` | 新增 | 奇波好伙伴玩法：整局排完一口气点，每 5 对复核，无解才重置 |
 | `assets/kibo_pair/` | 新增 | 17 张图案模板，运行时按相似度合并成 9 类 |
 | `docs/kibo_pair.md` | 新增 | **实现声明**：方块标定/点击逻辑各自怎么实现、需要什么环境、性能要求 |
+| `docs/kibo_install_v0.10.1.md` | 新增 | **安装/迁移记录**：重装或官方升级后怎么装回奇波（`tools/install_kibo.py`） |
 | `patches/ok_ap_autopatch.py` | 整文件还原 + 字符串补丁，位于 `python/Lib/site-packages/` |
 | `patches/sitecustomize.py` | 解释器启动钩子，调用补丁器 |
 | `deploy.py` | 一键部署：把 `src/` 与 `patches/` 装到 ok-ap 目录 |
