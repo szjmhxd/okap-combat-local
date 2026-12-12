@@ -40,6 +40,8 @@ LOG_INTERVAL_KEY = "日志间隔 (秒)"
 INTERVAL_KEY = "截图间隔 (秒)"
 FALLBACK_KEY = "破盾兜底按F"
 KEEP_KEY = "截图保留场次"
+SHOT_WIDTH_KEY = "截图宽度 (像素)"
+SHOT_QUALITY_KEY = "截图JPEG质量"
 
 DEFAULT_LOG = True
 DEFAULT_SHOT = True
@@ -47,14 +49,14 @@ DEFAULT_LOG_INTERVAL = 0.1
 DEFAULT_INTERVAL = 0.1
 DEFAULT_FALLBACK = False
 DEFAULT_KEEP = 5
+DEFAULT_SHOT_WIDTH = 3840  # 4K：不缩放（源帧更宽才缩），0 = 永远原分辨率
+DEFAULT_SHOT_QUALITY = 95
 
 # ── 采集参数 ────────────────────────────────────────────────────────
 TICK = 0.05  # 监视线程节拍（秒），要比最小间隔 0.05 更快才跟得上
 MIN_INTERVAL = 0.05  # 日志/截图间隔下限（秒）
 STALE_FRAME = 2.0  # 帧超过这么久没更新就当它过期，不截图
 SESSION_GAP = 15.0  # 脱战这么久之后再截图就另起一个目录
-SHOT_WIDTH = 1280  # 截图统一缩到这个宽度，控制体积
-JPEG_QUALITY = 82
 SHIELD_CROP_BOX = (1000, 390, 1120, 545)  # 盾徽 + F 键帽区域（1920x1080 设计坐标）
 SESSION_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$")
 
@@ -140,6 +142,7 @@ class _CombatDiag:
         self._presses_total = 0
         self._last_metric = 0.0
         self._last_shot = 0.0
+        self._last_shot_spec: tuple[int, int, int] | None = None
 
     # ── 生命周期 ────────────────────────────────────────────────
     @property
@@ -161,6 +164,8 @@ class _CombatDiag:
             f" 截图间隔={self._num(INTERVAL_KEY, DEFAULT_INTERVAL):.2f}s"
             f" 兜底F={self._bool(FALLBACK_KEY, DEFAULT_FALLBACK)}"
             f" 保留={int(self._num(KEEP_KEY, DEFAULT_KEEP))} 场"
+            f" 截图宽度={int(self._num(SHOT_WIDTH_KEY, DEFAULT_SHOT_WIDTH))}"
+            f" JPEG质量={int(self._num(SHOT_QUALITY_KEY, DEFAULT_SHOT_QUALITY))}"
         )
 
     def stop(self) -> None:
@@ -508,18 +513,32 @@ class _CombatDiag:
         folder = self._session
         try:
             height, width = frame.shape[:2]
-            if width > SHOT_WIDTH:
-                scale = SHOT_WIDTH / width
+            limit = int(self._num(SHOT_WIDTH_KEY, DEFAULT_SHOT_WIDTH))
+            quality = int(
+                min(100, max(50, self._num(SHOT_QUALITY_KEY, DEFAULT_SHOT_QUALITY)))
+            )
+            saved_w, saved_h = width, height
+            # 0 = 永远原分辨率；否则只在源帧更宽时缩小，绝不放大。
+            if limit > 0 and width > limit:
+                scale = limit / width
+                saved_w = limit
+                saved_h = max(1, round(height * scale))
                 frame = cv2.resize(
-                    frame,
-                    (SHOT_WIDTH, max(1, round(height * scale))),
-                    interpolation=cv2.INTER_AREA,
+                    frame, (saved_w, saved_h), interpolation=cv2.INTER_AREA
                 )
             self._shots += 1
+            if (saved_w, saved_h, quality) != self._last_shot_spec:
+                self._last_shot_spec = (saved_w, saved_h, quality)
+                logger.info(
+                    f"{TAG} 截图分辨率：源帧 {width}x{height} → 保存 {saved_w}x{saved_h}"
+                    f"（宽度上限 {limit if limit > 0 else '原分辨率'}，JPEG q={quality}）"
+                )
             stamp = datetime.now().strftime("%H%M%S")
             suffix = f"_{tag}" if tag else ""
             name = f"{self._shots:03d}_{stamp}{suffix}.jpg"
-            ok, buffer = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY])
+            ok, buffer = cv2.imencode(
+                ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), quality]
+            )
             if not ok:
                 return
             (folder / name).write_bytes(buffer.tobytes())
@@ -555,16 +574,20 @@ class OkapCombatDiagTask(BaseGameTask, TriggerTask):
                 INTERVAL_KEY: DEFAULT_INTERVAL,
                 FALLBACK_KEY: DEFAULT_FALLBACK,
                 KEEP_KEY: DEFAULT_KEEP,
+                SHOT_WIDTH_KEY: DEFAULT_SHOT_WIDTH,
+                SHOT_QUALITY_KEY: DEFAULT_SHOT_QUALITY,
             }
         )
         self.config_description.update(
             {
                 LOG_KEY: "盾徽窗口开合、每一次 F 按下、盾徽数值（present/hit/gold/bright/strokes/gap 与官方阈值）写入 logs/ok-script.log，前缀 [okap-diag]。",
-                SHOT_KEY: "按下面的间隔把战斗帧存成 1280 宽 JPEG 到 screenshots/combat/，盾窗开启时另存一张盾徽区域 PNG。",
+                SHOT_KEY: "按下面的间隔把战斗帧存成 JPEG 到 screenshots/combat/，宽度与质量由「截图宽度」「截图JPEG质量」控制，盾窗开启时另存一张盾徽区域 PNG。",
                 LOG_INTERVAL_KEY: "盾徽数值日志间隔（秒），最小 0.05；默认 0.1，为之后红闪/黄闪判断留数据。",
-                INTERVAL_KEY: "截图间隔（秒），最小 0.05；默认 0.1。注意 0.1s 一张约 160MB/场，磁盘吃紧就调大。",
+                INTERVAL_KEY: "截图间隔（秒），最小 0.05；默认 0.1。注意 0.1s 一张约 160MB/场（1280 宽），磁盘吃紧就调大。",
                 FALLBACK_KEY: "官方在首领血条缺失时判不了破盾（present=0 盾徽亮也不按 F），开启后由诊断线程识别盾徽并兜底按 F（与官方共用 0.35s 节流）。先关着看一轮日志确认 present=0 再打开。",
                 KEEP_KEY: "只保留最近这么多场截图目录，更早的自动删除，防止磁盘被占满。",
+                SHOT_WIDTH_KEY: "截图最大宽度（像素）。默认 3840（4K）：源帧不超过它就不缩放，直接存原分辨率；0 = 永远原分辨率。调小可省磁盘。改完下一张截图生效，无需重启。",
+                SHOT_QUALITY_KEY: "截图 JPEG 质量（50-100），默认 95。越高越清晰、文件越大；识别图标建议 ≥90。改完下一张截图生效，无需重启。",
             }
         )
         self.config_type.update(
@@ -572,6 +595,8 @@ class OkapCombatDiagTask(BaseGameTask, TriggerTask):
                 LOG_INTERVAL_KEY: {"min": 0.05, "max": 60.0, "step": 0.05},
                 INTERVAL_KEY: {"min": 0.05, "max": 60.0, "step": 0.05},
                 KEEP_KEY: {"min": 1, "max": 50, "step": 1},
+                SHOT_WIDTH_KEY: {"min": 0, "max": 7680, "step": 64},
+                SHOT_QUALITY_KEY: {"min": 50, "max": 100, "step": 1},
             }
         )
         self._diag: _CombatDiag | None = None
