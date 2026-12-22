@@ -1,6 +1,9 @@
 # okap-combat-local
 
-ok-ap 本地战斗逻辑备份。用于在 ok-ap 官方自动更新（`AUTO_UPDATE`）覆盖 `working/src` 后快速还原。
+ok-ap 本地自定义扩展归档：自动小游戏（奇波好伙伴）、战斗脚本与识别器、超级队列配置说明。  
+**完整对话记录与重启资料见 [`docs/对话记录.md`](docs/对话记录.md)。**
+
+> ok-ap 本地战斗逻辑备份。用于在 ok-ap 官方自动更新（`AUTO_UPDATE`）覆盖 `working/src` 后快速还原。
 
 > **每次改了什么 → [CHANGELOG.md](CHANGELOG.md)**（按日期倒序，含改动原因、文件、官方覆盖后的处理方式）
 >
